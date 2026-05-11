@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>YouTube Budget History</title>
+        <link rel="stylesheet" href="./history.css" />
+    </head>
+    <body>
+        <header class="topbar">
+            <a class="brand" href="https://www.youtube.com/" aria-label="YouTube">
+                <span class="play-mark" aria-hidden="true"></span>
+                <span>YouTube</span>
+            </a>
+            <span class="modifier">modified by YouTube Budget extension</span>
+            <nav aria-label="History navigation">
+                <a href="https://www.youtube.com/playlist?list=WL">Watch Later</a>
+                <a href="https://www.youtube.com/feed/subscriptions">Subscriptions</a>
+                <a href="https://www.youtube.com/feed/history">YouTube History</a>
+            </nav>
+        </header>
+
+        <main>
+            <section class="search-surface">
+                <h1>Budget History</h1>
+                <div class="search-row">
+                    <input id="historySearch" type="search" placeholder="Search budget history" autocomplete="off" />
+                    <button id="shuffleHistory" type="button">Shuffle</button>
+                </div>
+                <p id="statsLine" class="stats-line">Loading local budget history...</p>
+            </section>
+
+            <section id="historyList" class="history-list" aria-live="polite"></section>
+        </main>
+
+        <script src="./history.js"></script>
+    </body>
+</html>

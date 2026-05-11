@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "name": "YouTube Daily Budget",
     "version": "0.1.0",
-    "description": "Set a daily YouTube video budget, approve each new video, and keep a local watch ledger.",
+    "description": "Keep YouTube recognizable while replacing recommendations with search-first budgeting and a local watch ledger.",
     "permissions": ["storage", "tabs"],
     "host_permissions": ["https://i.ytimg.com/*"],
     "content_security_policy": {
@@ -18,6 +18,12 @@
             "css": ["src/content.css"],
             "js": ["src/content.js"],
             "run_at": "document_idle"
+        }
+    ],
+    "web_accessible_resources": [
+        {
+            "resources": ["src/history.html", "src/history.css", "src/history.js"],
+            "matches": ["https://*.youtube.com/*"]
         }
     ],
     "action": {

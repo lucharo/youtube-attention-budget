@@ -9,6 +9,7 @@ const DEFAULT_SETTINGS = {
     enabled: true,
     dailyLimit: 10,
     blockHome: true,
+    blockShorts: true,
 };
 
 const tabs = [...document.querySelectorAll(".tab")];
@@ -23,8 +24,11 @@ const todayList = document.getElementById("todayList");
 const historyList = document.getElementById("historyList");
 const enabledToggle = document.getElementById("enabledToggle");
 const blockHomeToggle = document.getElementById("blockHomeToggle");
+const blockShortsToggle = document.getElementById("blockShortsToggle");
 const dailyLimitInput = document.getElementById("dailyLimitInput");
 const clearTodayButton = document.getElementById("clearTodayButton");
+const statsText = document.getElementById("statsText");
+const budgetHistoryLink = document.getElementById("budgetHistoryLink");
 
 init();
 
@@ -35,8 +39,10 @@ async function init() {
 
     enabledToggle.addEventListener("change", saveSettingsFromForm);
     blockHomeToggle.addEventListener("change", saveSettingsFromForm);
+    blockShortsToggle.addEventListener("change", saveSettingsFromForm);
     dailyLimitInput.addEventListener("change", saveSettingsFromForm);
     clearTodayButton.addEventListener("click", clearToday);
+    budgetHistoryLink.href = chrome.runtime.getURL("src/history.html");
 
     await render();
 }
@@ -47,13 +53,19 @@ async function render() {
     const todayEntries = getTodayEntries(ledger);
     const remaining = Math.max(settings.dailyLimit - todayEntries.length, 0);
     const completedToday = todayEntries.filter((entry) => entry.completedAt);
+    const weekEntries = ledger.filter((entry) => isWithinLastDays(entry, 7));
+    const watchedTodaySeconds = sumWatchedSeconds(todayEntries);
+    const watchedWeekSeconds = sumWatchedSeconds(weekEntries);
+    const hashtags = new Set(weekEntries.flatMap((entry) => entry.hashtags || []));
 
     enabledToggle.checked = settings.enabled;
     blockHomeToggle.checked = settings.blockHome;
+    blockShortsToggle.checked = settings.blockShorts;
     dailyLimitInput.value = settings.dailyLimit;
 
     remainingCount.textContent = String(remaining);
     summaryText.textContent = `${todayEntries.length} of ${settings.dailyLimit} videos added today. ${completedToday.length} finished.`;
+    statsText.textContent = `${formatDuration(watchedTodaySeconds)} watched today. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
 
     todayList.innerHTML = renderEntries(
         todayEntries.slice().reverse(),
@@ -108,6 +120,7 @@ async function saveSettingsFromForm() {
     const settings = {
         enabled: enabledToggle.checked,
         blockHome: blockHomeToggle.checked,
+        blockShorts: blockShortsToggle.checked,
         dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
     };
 
@@ -156,6 +169,10 @@ function normalizeSettings(value) {
             typeof source.blockHome === "boolean"
                 ? source.blockHome
                 : DEFAULT_SETTINGS.blockHome,
+        blockShorts:
+            typeof source.blockShorts === "boolean"
+                ? source.blockShorts
+                : DEFAULT_SETTINGS.blockShorts,
     };
 }
 
@@ -173,12 +190,20 @@ function normalizeLedger(value) {
         return [];
     }
 
-    return value.filter(
-        (entry) =>
-            entry &&
-            typeof entry.videoId === "string" &&
-            typeof entry.budgetDate === "string",
-    );
+    return value
+        .filter(
+            (entry) =>
+                entry &&
+                typeof entry.videoId === "string" &&
+                typeof entry.budgetDate === "string",
+        )
+        .map((entry) => ({
+            ...entry,
+            hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
+            watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
+                ? Math.max(0, Number(entry.watchedSeconds))
+                : 0,
+        }));
 }
 
 function getTodayEntries(ledger) {
@@ -192,6 +217,43 @@ function todayKey() {
         String(date.getMonth() + 1).padStart(2, "0"),
         String(date.getDate()).padStart(2, "0"),
     ].join("-");
+}
+
+function isWithinLastDays(entry, days) {
+    const timestamp = Date.parse(entry.lastWatchedAt || entry.completedAt || entry.addedAt);
+    if (!Number.isFinite(timestamp)) {
+        return false;
+    }
+
+    return Date.now() - timestamp <= days * 24 * 60 * 60 * 1000;
+}
+
+function sumWatchedSeconds(entries) {
+    return entries.reduce((total, entry) => {
+        const watched = Number(entry.watchedSeconds);
+        if (Number.isFinite(watched) && watched > 0) {
+            return total + watched;
+        }
+
+        const duration = Number(entry.durationSeconds);
+        if (entry.completedAt && Number.isFinite(duration) && duration > 0) {
+            return total + duration;
+        }
+
+        return total;
+    }, 0);
+}
+
+function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+
+    if (hours > 0) {
+        return `${hours}h ${minutes}m`;
+    }
+
+    return `${minutes}m`;
 }
 
 function escapeHtml(value) {

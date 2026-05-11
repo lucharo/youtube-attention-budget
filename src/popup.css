@@ -70,6 +70,14 @@ h1 {
     line-height: 1.4;
 }
 
+.summary small {
+    display: block;
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.35;
+}
+
 .tabs {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -157,6 +165,11 @@ input {
     color: var(--accent);
     font-size: 13px;
     font-weight: 800;
+    text-decoration: none;
+}
+
+.text-link:hover {
+    text-decoration: underline;
 }
 
 .field-row,
