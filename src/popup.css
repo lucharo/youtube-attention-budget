@@ -86,7 +86,8 @@ h1 {
 }
 
 button,
-input {
+input,
+select {
     font: inherit;
 }
 
@@ -182,6 +183,22 @@ input {
     line-height: 1.45;
 }
 
+.resource-links {
+    display: grid;
+    gap: 6px;
+}
+
+.resource-links a {
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 800;
+    text-decoration: none;
+}
+
+.resource-links a:hover {
+    text-decoration: underline;
+}
+
 .text-link {
     color: var(--accent);
     font-size: 13px;
@@ -218,6 +235,40 @@ input {
     min-height: 36px;
     padding: 0 10px;
     border: 1px solid var(--border);
+}
+
+.field-stack select {
+    width: 100%;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    color: var(--ink);
+    background: #ffffff;
+}
+
+.field-stack small,
+.status-message {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.35;
+}
+
+.status-message:empty {
+    display: none;
+}
+
+.status-message.error {
+    color: #b00020;
+}
+
+.status-message.success {
+    color: #137333;
+}
+
+input:disabled {
+    color: var(--muted);
+    background: var(--soft);
 }
 
 .secondary-action {

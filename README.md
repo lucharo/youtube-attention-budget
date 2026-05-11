@@ -14,6 +14,7 @@ A greenfield Chrome MV3 extension for making YouTube more deliberate:
 - add local search and shuffle controls to the Watch Later page
 - block Shorts by default while still offering a budget prompt when a Short is opened
 - provide a local extension history page at `src/history.html`
+- lock the daily video limit with a local PIN for 1 hour, 4 hours, 24 hours, or 7 days
 
 ## Load Locally
 
@@ -27,3 +28,7 @@ A greenfield Chrome MV3 extension for making YouTube more deliberate:
 The extension does not read your full YouTube Watch Later playlist in the background. Watch Later search and shuffle operate on videos currently loaded in the YouTube page, while the budget ledger remains local and explicit.
 
 Category and hashtag stats depend on what YouTube exposes on the watch page. Hashtags are captured opportunistically from visible hashtag links and titles; categories are not inferred when YouTube does not expose them.
+
+The limit lock is a friction tool, not a security boundary. The PIN is hashed before it is stored, but all settings are still local Chrome extension storage that a determined browser user can edit.
+
+There is no universal recommended number of YouTube videos for every adult. Useful reference points are the AAP Family Media Plan, CDC data on teen screen time, and Mayo Clinic guidance on the health benefits of cutting back screen time.

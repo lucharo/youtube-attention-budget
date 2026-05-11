@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
     dailyLimit: 10,
     blockHome: true,
     blockShorts: true,
+    limitLock: null,
 };
 
 const tabs = [...document.querySelectorAll(".tab")];
@@ -27,6 +28,13 @@ const enabledToggle = document.getElementById("enabledToggle");
 const blockHomeToggle = document.getElementById("blockHomeToggle");
 const blockShortsToggle = document.getElementById("blockShortsToggle");
 const dailyLimitInput = document.getElementById("dailyLimitInput");
+const limitLockStatus = document.getElementById("limitLockStatus");
+const limitLockForm = document.getElementById("limitLockForm");
+const limitLockPinInput = document.getElementById("limitLockPinInput");
+const limitLockDurationInput = document.getElementById("limitLockDurationInput");
+const limitUnlockForm = document.getElementById("limitUnlockForm");
+const limitUnlockPinInput = document.getElementById("limitUnlockPinInput");
+const limitLockMessage = document.getElementById("limitLockMessage");
 const clearTodayButton = document.getElementById("clearTodayButton");
 const statsText = document.getElementById("statsText");
 const budgetHistoryLink = document.getElementById("budgetHistoryLink");
@@ -42,6 +50,8 @@ async function init() {
     blockHomeToggle.addEventListener("change", saveSettingsFromForm);
     blockShortsToggle.addEventListener("change", saveSettingsFromForm);
     dailyLimitInput.addEventListener("change", saveSettingsFromForm);
+    limitLockForm.addEventListener("submit", lockDailyLimit);
+    limitUnlockForm.addEventListener("submit", unlockDailyLimit);
     clearTodayButton.addEventListener("click", clearToday);
     budgetHistoryLink.href = chrome.runtime.getURL("src/history.html");
 
@@ -63,6 +73,7 @@ async function render() {
     blockHomeToggle.checked = settings.blockHome;
     blockShortsToggle.checked = settings.blockShorts;
     dailyLimitInput.value = settings.dailyLimit;
+    renderLimitLock(settings);
 
     remainingCount.textContent = String(remaining);
     summaryText.textContent = `${todayEntries.length} of ${settings.dailyLimit} videos added today. ${completedToday.length} finished.`;
@@ -118,14 +129,85 @@ function formatEntryMeta(entry) {
 }
 
 async function saveSettingsFromForm() {
+    const currentSettings = await getSettings();
+    const limitLocked = isLimitLocked(currentSettings);
     const settings = {
         enabled: enabledToggle.checked,
         blockHome: blockHomeToggle.checked,
         blockShorts: blockShortsToggle.checked,
-        dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
+        dailyLimit: limitLocked
+            ? currentSettings.dailyLimit
+            : sanitizeDailyLimit(dailyLimitInput.value),
+        limitLock: currentSettings.limitLock,
     };
 
     await storageSet({ [STORAGE_KEYS.settings]: settings });
+    if (limitLocked) {
+        setLockMessage("Enter the PIN to unlock this daily limit before changing it.", "error");
+    }
+    await render();
+}
+
+async function lockDailyLimit(event) {
+    event.preventDefault();
+
+    const pin = limitLockPinInput.value.trim();
+    if (pin.length < 4) {
+        setLockMessage("Use at least 4 digits or characters for the PIN.", "error");
+        return;
+    }
+
+    const durationHours = Number.parseInt(limitLockDurationInput.value, 10);
+    if (!Number.isFinite(durationHours) || durationHours < 1) {
+        setLockMessage("Choose a lock duration.", "error");
+        return;
+    }
+
+    const currentSettings = await getSettings();
+    const salt = createSalt();
+    const pinHash = await hashPin(pin, salt);
+    const lockedUntil = new Date(Date.now() + durationHours * 60 * 60 * 1000);
+    const settings = {
+        ...currentSettings,
+        dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
+        limitLock: {
+            salt,
+            pinHash,
+            lockedUntil: lockedUntil.toISOString(),
+            createdAt: new Date().toISOString(),
+        },
+    };
+
+    await storageSet({ [STORAGE_KEYS.settings]: settings });
+    limitLockPinInput.value = "";
+    setLockMessage(`Daily limit locked until ${formatLockDate(lockedUntil)}.`, "success");
+    await render();
+}
+
+async function unlockDailyLimit(event) {
+    event.preventDefault();
+
+    const settings = await getSettings();
+    if (!settings.limitLock) {
+        setLockMessage("The daily limit is not locked.", "error");
+        await render();
+        return;
+    }
+
+    const accepted = await verifyPin(limitUnlockPinInput.value.trim(), settings.limitLock);
+    if (!accepted) {
+        setLockMessage("That PIN did not unlock the daily limit.", "error");
+        return;
+    }
+
+    await storageSet({
+        [STORAGE_KEYS.settings]: {
+            ...settings,
+            limitLock: null,
+        },
+    });
+    limitUnlockPinInput.value = "";
+    setLockMessage("Daily limit unlocked.", "success");
     await render();
 }
 
@@ -174,6 +256,7 @@ function normalizeSettings(value) {
             typeof source.blockShorts === "boolean"
                 ? source.blockShorts
                 : DEFAULT_SETTINGS.blockShorts,
+        limitLock: normalizeLimitLock(source.limitLock),
     };
 }
 
@@ -184,6 +267,92 @@ function sanitizeDailyLimit(value) {
     }
 
     return Math.min(numberValue, 100);
+}
+
+function normalizeLimitLock(value) {
+    if (!value || typeof value !== "object") {
+        return DEFAULT_SETTINGS.limitLock;
+    }
+
+    if (
+        typeof value.salt !== "string" ||
+        typeof value.pinHash !== "string" ||
+        typeof value.lockedUntil !== "string"
+    ) {
+        return DEFAULT_SETTINGS.limitLock;
+    }
+
+    return {
+        salt: value.salt,
+        pinHash: value.pinHash,
+        lockedUntil: value.lockedUntil,
+        createdAt:
+            typeof value.createdAt === "string"
+                ? value.createdAt
+                : new Date().toISOString(),
+    };
+}
+
+function renderLimitLock(settings) {
+    const locked = isLimitLocked(settings);
+    dailyLimitInput.disabled = locked;
+    limitLockForm.hidden = locked;
+    limitUnlockForm.hidden = !locked;
+
+    if (locked) {
+        limitLockStatus.textContent = `Locked until ${formatLockDate(new Date(settings.limitLock.lockedUntil))}.`;
+        return;
+    }
+
+    if (settings.limitLock) {
+        limitLockStatus.textContent = "Previous lock expired. Set a new PIN to lock this number again.";
+        return;
+    }
+
+    limitLockStatus.textContent = "Limit is editable. Lock it with a PIN when you want friction around changing it.";
+}
+
+function isLimitLocked(settings) {
+    const lockedUntil = Date.parse(settings.limitLock?.lockedUntil);
+    return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
+}
+
+function setLockMessage(message, kind) {
+    limitLockMessage.textContent = message;
+    limitLockMessage.classList.toggle("error", kind === "error");
+    limitLockMessage.classList.toggle("success", kind === "success");
+}
+
+function createSalt() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPin(pin, salt) {
+    const encoded = new TextEncoder().encode(`${salt}:${pin}`);
+    const digest = await crypto.subtle.digest("SHA-256", encoded);
+    return [...new Uint8Array(digest)]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+}
+
+async function verifyPin(pin, limitLock) {
+    if (!pin || !limitLock) {
+        return false;
+    }
+
+    const pinHash = await hashPin(pin, limitLock.salt);
+    return pinHash === limitLock.pinHash;
+}
+
+function formatLockDate(date) {
+    return new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+    }).format(date);
 }
 
 function normalizeLedger(value) {
