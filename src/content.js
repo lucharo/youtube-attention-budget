@@ -18,6 +18,7 @@ const ROUTE_CHECK_MS = 400;
 const WATCH_LATER_RETRY_MS = 600;
 const PROGRESS_SYNC_MS = 5000;
 const CONSENT_RETRY_MS = 1000;
+const LEDGER_LOCK_NAME = "yt-budget-ledger";
 
 let currentUrl = window.location.href;
 let currentMediaKey = null;
@@ -156,7 +157,13 @@ async function handleMediaPage(media, settings) {
         return;
     }
 
-    await addMediaToLedger(media);
+    const added = await addMediaToLedger(media);
+    if (!added) {
+        await showLimitLockedNotice(settings.dailyLimit);
+        chrome.runtime.sendMessage({ type: "close-current-tab" });
+        return;
+    }
+
     trackVideoProgress(media);
 }
 
@@ -380,10 +387,20 @@ function removeWatchLaterTools() {
 }
 
 async function addMediaToLedger(media) {
+    return withLedgerLock(async () => addMediaToLedgerLocked(media));
+}
+
+async function addMediaToLedgerLocked(media) {
+    const settings = await getSettings();
     const ledger = await getLedger();
+    const todayEntries = getTodayEntries(ledger);
 
     if (findTodaysEntry(ledger, media.videoId)) {
-        return;
+        return true;
+    }
+
+    if (isLimitLocked(settings) && todayEntries.length >= settings.dailyLimit) {
+        return false;
     }
 
     const entry = {
@@ -403,6 +420,15 @@ async function addMediaToLedger(media) {
     };
 
     await setLedger([...ledger, entry]);
+    return true;
+}
+
+function withLedgerLock(operation) {
+    if (navigator.locks?.request) {
+        return navigator.locks.request(LEDGER_LOCK_NAME, operation);
+    }
+
+    return operation();
 }
 
 async function updateTodaysEntry(videoId, updates) {
@@ -424,7 +450,7 @@ async function updateTodaysEntry(videoId, updates) {
 function trackVideoProgress(media) {
     stopVideoTracking();
 
-    const attach = () => {
+    const attach = async () => {
         const video = document.querySelector("video");
         if (!video || media.key !== currentMediaKey) {
             if (media.key === currentMediaKey) {
@@ -434,15 +460,14 @@ function trackVideoProgress(media) {
         }
 
         let watchedSeconds = 0;
-        let lastStartedAt = video.paused ? null : Date.now();
+        let lastStartedAt = null;
         let completed = false;
         let syncTimer = null;
 
-        const loadExistingProgress = async () => {
-            const ledger = await getLedger();
-            const existingEntry = findTodaysEntry(ledger, media.videoId);
-            watchedSeconds = Number(existingEntry?.watchedSeconds) || 0;
-        };
+        const ledger = await getLedger();
+        const existingEntry = findTodaysEntry(ledger, media.videoId);
+        watchedSeconds = Number(existingEntry?.watchedSeconds) || 0;
+        lastStartedAt = video.paused ? null : Date.now();
 
         const accumulate = () => {
             if (!lastStartedAt) {
@@ -503,7 +528,6 @@ function trackVideoProgress(media) {
             }
         };
 
-        loadExistingProgress();
         video.addEventListener("play", onPlay);
         video.addEventListener("pause", onPause);
         video.addEventListener("ended", onEnded);
@@ -606,6 +630,16 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
     });
 }
 
+function showLimitLockedNotice(limit) {
+    return showVideoPrompt({
+        media: getCurrentMedia() || { type: "video", videoId: "" },
+        used: limit,
+        limit,
+        shortsBlocked: false,
+        limitLocked: true,
+    });
+}
+
 function removePrompt() {
     pendingPrompt?.remove();
     pendingPrompt = null;
@@ -637,14 +671,33 @@ function hasYouTubeConsentScreen() {
         return false;
     }
 
-    const text = document.body.textContent || "";
-    if (!text.includes("Before you continue to YouTube")) {
-        return false;
+    if (window.location.hostname.startsWith("consent.")) {
+        return true;
     }
 
-    return [...document.querySelectorAll("button")].some((button) =>
-        /Accept|Reject|More options/i.test(button.textContent || button.ariaLabel || ""),
+    if (
+        document.querySelector(
+            [
+                "ytd-consent-bump-v2-lightbox",
+                "ytd-consent-bump-v2-renderer",
+                "ytd-consent-bump-lightbox",
+                "ytd-consent-bump-renderer",
+            ].join(","),
+        )
+    ) {
+        return true;
+    }
+
+    const policyLinks = document.querySelectorAll(
+        [
+            'a[href*="policies.google.com/privacy"]',
+            'a[href*="policies.google.com/terms"]',
+            'a[href*="policies.google.com/technologies/cookies"]',
+            'a[href*="g.co/privacytools"]',
+        ].join(","),
     );
+
+    return policyLinks.length >= 2 && document.querySelectorAll("button").length >= 2;
 }
 
 function getCurrentMedia() {

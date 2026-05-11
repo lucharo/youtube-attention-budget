@@ -21,9 +21,7 @@
 :root.yt-budget-enabled ytd-rich-section-renderer,
 :root.yt-budget-enabled ytd-watch-next-secondary-results-renderer,
 :root.yt-budget-enabled ytd-item-section-renderer:has(ytd-reel-shelf-renderer),
-:root.yt-budget-enabled #related,
-:root.yt-budget-enabled #comments,
-:root.yt-budget-enabled ytd-comments {
+:root.yt-budget-enabled #related {
     display: none !important;
 }
 
