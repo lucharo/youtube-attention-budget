@@ -167,11 +167,24 @@ async function lockDailyLimit(event) {
     }
 
     const currentSettings = await getSettings();
+    if (isLimitLocked(currentSettings)) {
+        setLockMessage("The daily limit is already locked.", "error");
+        await render();
+        return;
+    }
+
     const salt = createSalt();
     const pinHash = await hashPin(pin, salt);
+    const latestSettings = await getSettings();
+    if (isLimitLocked(latestSettings)) {
+        setLockMessage("The daily limit was locked in another tab.", "error");
+        await render();
+        return;
+    }
+
     const lockedUntil = new Date(Date.now() + durationHours * 60 * 60 * 1000);
     const settings = {
-        ...currentSettings,
+        ...latestSettings,
         dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
         limitLock: {
             salt,
@@ -222,12 +235,16 @@ async function clearToday() {
         return;
     }
 
-    const ledger = await getLedger();
-    await storageSet({
-        [STORAGE_KEYS.ledger]: ledger.filter(
-            (entry) => entry.budgetDate !== todayKey(),
-        ),
+    const response = await sendRuntimeMessage({
+        type: "clear-today-ledger",
+        budgetDate: todayKey(),
     });
+    if (!response?.ok || response.cleared === false) {
+        setLockMessage("Unlock the daily limit before clearing today's budget.", "error");
+        await render();
+        return;
+    }
+
     await render();
 }
 
@@ -247,6 +264,10 @@ function storageGet(keys) {
 
 function storageSet(values) {
     return new Promise((resolve) => chrome.storage.local.set(values, resolve));
+}
+
+function sendRuntimeMessage(message) {
+    return new Promise((resolve) => chrome.runtime.sendMessage(message, resolve));
 }
 
 function normalizeSettings(value) {
@@ -391,6 +412,7 @@ function normalizeLedger(value) {
             watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
                 ? Math.max(0, Number(entry.watchedSeconds))
                 : 0,
+            watchTimeTracked: entry.watchTimeTracked === true,
         }));
 }
 
@@ -424,7 +446,12 @@ function sumWatchedSeconds(entries) {
         }
 
         const duration = Number(entry.durationSeconds);
-        if (entry.completedAt && Number.isFinite(duration) && duration > 0) {
+        if (
+            !entry.watchTimeTracked &&
+            entry.completedAt &&
+            Number.isFinite(duration) &&
+            duration > 0
+        ) {
             return total + duration;
         }
 

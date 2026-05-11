@@ -17,6 +17,14 @@ init();
 async function init() {
     historySearch.addEventListener("input", render);
     shuffleHistory.addEventListener("click", openRandomEntry);
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== "local" || !changes[STORAGE_KEYS.ledger]) {
+            return;
+        }
+
+        ledger = normalizeLedger(changes[STORAGE_KEYS.ledger].newValue);
+        render();
+    });
 
     ledger = await getLedger();
     render();
@@ -49,7 +57,7 @@ function render() {
                 <a class="history-card" href="${escapeAttribute(entry.url)}">
                     <img src="${escapeAttribute(entry.thumbnailUrl)}" alt="" />
                     <strong>${escapeHtml(entry.title)}</strong>
-                    <span>${formatEntryMeta(entry)}</span>
+                    <span>${escapeHtml(formatEntryMeta(entry))}</span>
                 </a>
             `,
         )
@@ -84,7 +92,7 @@ function openRandomEntry() {
 
 function formatEntryMeta(entry) {
     const status = entry.completedAt ? "Finished" : "Budgeted";
-    const watched = formatDuration(entry.watchedSeconds || entry.durationSeconds || 0);
+    const watched = formatDuration(getWatchedSeconds(entry));
     const date = new Date(entry.completedAt || entry.addedAt).toLocaleString(undefined, {
         month: "short",
         day: "numeric",
@@ -94,6 +102,25 @@ function formatEntryMeta(entry) {
     const tags = entry.hashtags?.length ? ` - ${entry.hashtags.slice(0, 3).join(" ")}` : "";
 
     return `${status} ${date} - ${watched} watched${tags}`;
+}
+
+function getWatchedSeconds(entry) {
+    const watched = Number(entry.watchedSeconds);
+    if (Number.isFinite(watched) && watched > 0) {
+        return watched;
+    }
+
+    const duration = Number(entry.durationSeconds);
+    if (
+        !entry.watchTimeTracked &&
+        entry.completedAt &&
+        Number.isFinite(duration) &&
+        duration > 0
+    ) {
+        return duration;
+    }
+
+    return 0;
 }
 
 async function getLedger() {
@@ -132,6 +159,7 @@ function normalizeLedger(value) {
             watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
                 ? Math.max(0, Number(entry.watchedSeconds))
                 : 0,
+            watchTimeTracked: entry.watchTimeTracked === true,
             hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
         }));
 }
@@ -153,7 +181,12 @@ function sumWatchedSeconds(entries) {
         }
 
         const duration = Number(entry.durationSeconds);
-        if (entry.completedAt && Number.isFinite(duration) && duration > 0) {
+        if (
+            !entry.watchTimeTracked &&
+            entry.completedAt &&
+            Number.isFinite(duration) &&
+            duration > 0
+        ) {
             return total + duration;
         }
 

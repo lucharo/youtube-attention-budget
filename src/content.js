@@ -13,20 +13,23 @@ const DEFAULT_SETTINGS = {
     limitLock: null,
 };
 
-const MAX_LEDGER_ENTRIES = 1000;
 const ROUTE_CHECK_MS = 400;
 const WATCH_LATER_RETRY_MS = 600;
 const PROGRESS_SYNC_MS = 5000;
 const CONSENT_RETRY_MS = 1000;
-const LEDGER_LOCK_NAME = "yt-budget-ledger";
+const PROMPT_CANCELLED = Symbol("yt-budget-prompt-cancelled");
 
 let currentUrl = window.location.href;
 let currentMediaKey = null;
 let routeTimer = null;
 let watchLaterRetryTimer = null;
+let watchLaterObserver = null;
+let watchLaterRowsHost = null;
 let consentRetryTimer = null;
+let lockExpiryTimer = null;
 let activeVideoTracker = null;
 let pendingPrompt = null;
+let activePrompt = null;
 
 boot();
 
@@ -34,29 +37,51 @@ async function boot() {
     installRouteWatcher();
     installStorageWatcher();
 
-    const settings = await getSettings();
-    document.documentElement.classList.toggle(
-        "yt-budget-enabled",
-        getRuntimeSettings(settings).enabled,
-    );
+    applyRuntimeSettings(await getSettings());
 
     await handleRoute();
 }
 
+function applyRuntimeSettings(settings) {
+    const runtimeSettings = getRuntimeSettings(settings);
+    document.documentElement.classList.toggle(
+        "yt-budget-enabled",
+        runtimeSettings.enabled,
+    );
+    scheduleLockExpiry(settings);
+    return runtimeSettings;
+}
+
 function installStorageWatcher() {
     chrome.storage.onChanged.addListener(async (changes, areaName) => {
-        if (areaName !== "local" || !changes[STORAGE_KEYS.settings]) {
+        if (areaName !== "local") {
             return;
         }
 
-        const settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
-        const runtimeSettings = getRuntimeSettings(settings);
-        document.documentElement.classList.toggle(
-            "yt-budget-enabled",
-            runtimeSettings.enabled,
-        );
+        if (changes[STORAGE_KEYS.settings]) {
+            const settings = normalizeSettings(
+                changes[STORAGE_KEYS.settings].newValue,
+            );
+            applyRuntimeSettings(settings);
+        }
 
-        await handleRoute();
+        const ledgerChange = changes[STORAGE_KEYS.ledger];
+        const currentMedia = ledgerChange ? getCurrentMedia() : null;
+        const currentEntryWasRemoved =
+            currentMedia &&
+            currentMedia.key === currentMediaKey &&
+            ledgerHasTodayEntry(ledgerChange.oldValue, currentMedia.videoId) &&
+            !ledgerHasTodayEntry(ledgerChange.newValue, currentMedia.videoId);
+        const shouldHandleLedgerChange =
+            ledgerChange &&
+            !pendingPrompt &&
+            (!currentMedia ||
+                currentEntryWasRemoved ||
+                isHomePage() ||
+                isWatchLaterPage());
+        if (changes[STORAGE_KEYS.settings] || shouldHandleLedgerChange) {
+            await handleRoute({ forceMediaRefresh: currentEntryWasRemoved });
+        }
     });
 }
 
@@ -75,7 +100,7 @@ function installRouteWatcher() {
     }, ROUTE_CHECK_MS);
 }
 
-async function handleRoute() {
+async function handleRoute(options = {}) {
     const settings = getRuntimeSettings(await getSettings());
 
     if (!settings.enabled) {
@@ -83,7 +108,7 @@ async function handleRoute() {
         removeHomeGate();
         removePrompt();
         removeWatchLaterTools();
-        stopVideoTracking();
+        await stopVideoTracking(true);
         currentMediaKey = null;
         return;
     }
@@ -92,7 +117,7 @@ async function handleRoute() {
         removeHomeGate();
         removePrompt();
         removeWatchLaterTools();
-        stopVideoTracking();
+        await stopVideoTracking(true);
         currentMediaKey = null;
         scheduleConsentRetry();
         return;
@@ -101,8 +126,9 @@ async function handleRoute() {
     clearConsentRetry();
 
     if (isHomePage() && settings.blockHome) {
+        removePrompt();
+        await stopVideoTracking(true);
         currentMediaKey = null;
-        stopVideoTracking();
         removeWatchLaterTools();
         await renderHomeGate(settings);
         return;
@@ -111,8 +137,9 @@ async function handleRoute() {
     removeHomeGate();
 
     if (isWatchLaterPage()) {
+        removePrompt();
+        await stopVideoTracking(true);
         currentMediaKey = null;
-        stopVideoTracking();
         await renderWatchLaterTools(settings);
         return;
     }
@@ -121,32 +148,51 @@ async function handleRoute() {
 
     const media = getCurrentMedia();
     if (media) {
-        await handleMediaPage(media, settings);
+        await handleMediaPage(media, settings, options);
         return;
     }
 
+    await stopVideoTracking(true);
+    removePrompt();
     currentMediaKey = null;
-    stopVideoTracking();
 }
 
-async function handleMediaPage(media, settings) {
-    if (media.key === currentMediaKey && !pendingPrompt) {
+async function handleMediaPage(media, settings, options = {}) {
+    if (media.key === currentMediaKey && !pendingPrompt && !options.forceMediaRefresh) {
         return;
     }
 
+    if (media.key !== currentMediaKey) {
+        removePrompt();
+        await stopVideoTracking(true);
+    }
     currentMediaKey = media.key;
 
     const ledger = await getLedger();
+    if (!isCurrentMedia(media)) {
+        return;
+    }
+
     const todayEntries = getTodayEntries(ledger);
     const existingEntry = findTodaysEntry(ledger, media.videoId);
 
     if (existingEntry) {
-        await updateTodaysEntry(media.videoId, getEntryPageUpdates(media));
+        await updateTodaysEntry(
+            media.videoId,
+            mergeEntryPageUpdates(existingEntry, getEntryPageUpdates(media)),
+        );
+        if (!isCurrentMedia(media)) {
+            return;
+        }
+        removePrompt();
         trackVideoProgress(media);
         return;
     }
 
-    pauseCurrentVideo();
+    if (options.forceMediaRefresh) {
+        await stopVideoTracking(true);
+    }
+    pauseCurrentVideo(media);
 
     const accepted = await showVideoPrompt({
         media,
@@ -156,14 +202,34 @@ async function handleMediaPage(media, settings) {
         limitLocked: isLimitLocked(settings),
     });
 
+    if (accepted === PROMPT_CANCELLED) {
+        return;
+    }
+
+    if (!isCurrentMedia(media)) {
+        return;
+    }
+
     if (!accepted) {
         chrome.runtime.sendMessage({ type: "close-current-tab" });
         return;
     }
 
     const added = await addMediaToLedger(media);
+    if (!isCurrentMedia(media)) {
+        return;
+    }
+
+    if (added === null) {
+        return;
+    }
+
     if (!added) {
-        await showLimitLockedNotice(settings.dailyLimit);
+        const noticeResult = await showLimitLockedNotice(settings.dailyLimit);
+        if (noticeResult === PROMPT_CANCELLED || !isCurrentMedia(media)) {
+            return;
+        }
+
         chrome.runtime.sendMessage({ type: "close-current-tab" });
         return;
     }
@@ -185,6 +251,10 @@ async function renderHomeGate(settings) {
         gate.setAttribute("aria-label", "YouTube Budget home");
         document.body.appendChild(gate);
     }
+
+    const previousSearchInput = gate.querySelector('input[name="query"]');
+    const previousQuery = previousSearchInput?.value || "";
+    const searchWasFocused = document.activeElement === previousSearchInput;
 
     gate.innerHTML = `
         <div class="yt-budget-home-shell">
@@ -225,6 +295,12 @@ async function renderHomeGate(settings) {
             ${renderContinueList(suggestions)}
         </div>
     `;
+
+    const searchInput = gate.querySelector('input[name="query"]');
+    searchInput.value = previousQuery;
+    if (searchWasFocused) {
+        searchInput.focus();
+    }
 
     gate.querySelector(".yt-budget-search").addEventListener("submit", (event) => {
         event.preventDefault();
@@ -281,6 +357,12 @@ async function renderWatchLaterTools(settings) {
     }
 
     clearWatchLaterRetry();
+    watchLaterRowsHost = host;
+
+    const ledger = await getLedger();
+    if (!isWatchLaterPage() || !host.isConnected) {
+        return;
+    }
 
     let tools = document.querySelector(".yt-budget-watch-later-tools");
     if (!tools) {
@@ -290,7 +372,9 @@ async function renderWatchLaterTools(settings) {
         host.prepend(tools);
     }
 
-    const ledger = await getLedger();
+    const previousSearchInput = tools.querySelector(".yt-budget-watch-later-search");
+    const previousQuery = previousSearchInput?.value || "";
+    const searchWasFocused = document.activeElement === previousSearchInput;
     const stats = getBudgetStats(ledger, settings);
 
     tools.innerHTML = `
@@ -306,8 +390,14 @@ async function renderWatchLaterTools(settings) {
 
     const input = tools.querySelector(".yt-budget-watch-later-search");
     const shuffle = tools.querySelector(".yt-budget-watch-later-shuffle");
+    input.value = previousQuery;
+    if (searchWasFocused) {
+        input.focus();
+    }
     input.addEventListener("input", () => filterWatchLaterRows(input.value));
     shuffle.addEventListener("click", openRandomWatchLaterVideo);
+    filterWatchLaterRows(input.value);
+    observeWatchLaterRows(host, input);
 }
 
 function scheduleWatchLaterRetry(settings) {
@@ -324,6 +414,21 @@ function clearWatchLaterRetry() {
     }
 }
 
+function observeWatchLaterRows(host, input) {
+    disconnectWatchLaterObserver();
+    watchLaterObserver = new MutationObserver(() => {
+        filterWatchLaterRows(input.value);
+    });
+    watchLaterObserver.observe(host, { childList: true, subtree: true });
+}
+
+function disconnectWatchLaterObserver() {
+    if (watchLaterObserver) {
+        watchLaterObserver.disconnect();
+        watchLaterObserver = null;
+    }
+}
+
 function scheduleConsentRetry() {
     clearConsentRetry();
     consentRetryTimer = window.setTimeout(() => {
@@ -335,6 +440,27 @@ function clearConsentRetry() {
     if (consentRetryTimer) {
         window.clearTimeout(consentRetryTimer);
         consentRetryTimer = null;
+    }
+}
+
+function scheduleLockExpiry(settings) {
+    clearLockExpiry();
+
+    const lockedUntil = Date.parse(settings.limitLock?.lockedUntil);
+    if (!Number.isFinite(lockedUntil) || lockedUntil <= Date.now()) {
+        return;
+    }
+
+    lockExpiryTimer = window.setTimeout(async () => {
+        applyRuntimeSettings(await getSettings());
+        await handleRoute();
+    }, Math.min(lockedUntil - Date.now() + 50, 2_147_483_647));
+}
+
+function clearLockExpiry() {
+    if (lockExpiryTimer) {
+        window.clearTimeout(lockExpiryTimer);
+        lockExpiryTimer = null;
     }
 }
 
@@ -362,8 +488,12 @@ function openRandomWatchLaterVideo() {
 }
 
 function getWatchLaterRows() {
+    if (!watchLaterRowsHost?.isConnected) {
+        return [];
+    }
+
     return [
-        ...document.querySelectorAll(
+        ...watchLaterRowsHost.querySelectorAll(
             "ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer",
         ),
     ];
@@ -386,76 +516,48 @@ function removeHomeGate() {
 
 function removeWatchLaterTools() {
     clearWatchLaterRetry();
+    disconnectWatchLaterObserver();
+    filterWatchLaterRows("");
+    watchLaterRowsHost = null;
     document.documentElement.classList.remove("yt-budget-watch-later-page");
     document.querySelector(".yt-budget-watch-later-tools")?.remove();
 }
 
 async function addMediaToLedger(media) {
-    return withLedgerLock(async () => addMediaToLedgerLocked(media));
-}
-
-async function addMediaToLedgerLocked(media) {
-    const settings = await getSettings();
-    const ledger = await getLedger();
-    const todayEntries = getTodayEntries(ledger);
-
-    if (findTodaysEntry(ledger, media.videoId)) {
-        return true;
-    }
-
-    if (isLimitLocked(settings) && todayEntries.length >= settings.dailyLimit) {
+    if (!isCurrentMedia(media)) {
         return false;
     }
 
-    const entry = {
-        id: `${todayKey()}-${media.videoId}`,
-        videoId: media.videoId,
-        mediaType: media.type,
-        title: getVideoTitle(),
-        url: getMediaUrl(media),
-        thumbnailUrl: getThumbnailUrl(media.videoId),
-        budgetDate: todayKey(),
-        addedAt: new Date().toISOString(),
-        completedAt: null,
-        durationSeconds: null,
-        watchedSeconds: 0,
-        lastWatchedAt: null,
-        hashtags: getPageHashtags(),
-    };
-
-    await setLedger([...ledger, entry]);
-    return true;
-}
-
-function withLedgerLock(operation) {
-    if (navigator.locks?.request) {
-        return navigator.locks.request(LEDGER_LOCK_NAME, operation);
+    const pageUpdates = getEntryPageUpdates(media);
+    const response = await sendRuntimeMessage({
+        type: "add-media-to-ledger",
+        media: {
+            type: media.type,
+            videoId: media.videoId,
+        },
+        pageUpdates,
+    });
+    if (!response?.ok) {
+        return null;
     }
 
-    return operation();
+    return Boolean(response?.added);
 }
 
-async function updateTodaysEntry(videoId, updates) {
-    const ledger = await getLedger();
-    const updatedLedger = ledger.map((entry) => {
-        if (entry.videoId !== videoId || entry.budgetDate !== todayKey()) {
-            return entry;
-        }
-
-        return {
-            ...entry,
-            ...updates,
-        };
+async function updateTodaysEntry(videoId, updates, budgetDate = todayKey()) {
+    await sendRuntimeMessage({
+        type: "update-todays-entry",
+        videoId,
+        budgetDate,
+        updates,
     });
-
-    await setLedger(updatedLedger);
 }
 
-function trackVideoProgress(media) {
-    stopVideoTracking();
+async function trackVideoProgress(media) {
+    await stopVideoTracking(true);
 
     const attach = async () => {
-        const video = document.querySelector("video");
+        const video = getTrackedVideoElement(media);
         if (!video || media.key !== currentMediaKey) {
             if (media.key === currentMediaKey) {
                 window.setTimeout(attach, 500);
@@ -463,14 +565,13 @@ function trackVideoProgress(media) {
             return;
         }
 
-        let watchedSeconds = 0;
+        let pendingWatchedSeconds = 0;
         let lastStartedAt = null;
         let completed = false;
         let syncTimer = null;
+        const budgetDate = todayKey();
+        let lastEntryPageUpdates = getProgressPageUpdates(media);
 
-        const ledger = await getLedger();
-        const existingEntry = findTodaysEntry(ledger, media.videoId);
-        watchedSeconds = Number(existingEntry?.watchedSeconds) || 0;
         lastStartedAt = video.paused ? null : Date.now();
 
         if (!isTrackingCurrentMedia(media, video)) {
@@ -479,33 +580,48 @@ function trackVideoProgress(media) {
 
         const accumulate = () => {
             if (!lastStartedAt) {
+                if (!video.paused && !video.ended) {
+                    lastStartedAt = Date.now();
+                }
                 return;
             }
 
             const now = Date.now();
             const elapsed = (now - lastStartedAt) / 1000;
             if (elapsed > 0 && elapsed < 60) {
-                watchedSeconds += elapsed;
+                pendingWatchedSeconds += elapsed;
             }
             lastStartedAt = now;
         };
 
-        const syncProgress = async (extraUpdates = {}) => {
-            if (!isTrackingCurrentMedia(media, video)) {
+        const syncProgress = async (extraUpdates = {}, options = {}) => {
+            if (!options.force && !isTrackingCurrentMedia(media, video)) {
                 return;
             }
 
             accumulate();
+            if (!options.force) {
+                lastEntryPageUpdates = getProgressPageUpdates(media);
+            }
 
-            await updateTodaysEntry(media.videoId, {
-                ...getEntryPageUpdates(media),
-                durationSeconds: Number.isFinite(video.duration)
-                    ? Math.round(video.duration)
-                    : null,
-                watchedSeconds: Math.max(0, Math.round(watchedSeconds)),
-                lastWatchedAt: new Date().toISOString(),
-                ...extraUpdates,
-            });
+            const watchedSecondsDelta = Math.floor(pendingWatchedSeconds);
+            if (watchedSecondsDelta > 0) {
+                pendingWatchedSeconds -= watchedSecondsDelta;
+            }
+
+            await updateTodaysEntry(
+                media.videoId,
+                {
+                    ...lastEntryPageUpdates,
+                    durationSeconds: Number.isFinite(video.duration)
+                        ? Math.round(video.duration)
+                        : null,
+                    watchedSecondsDelta,
+                    lastWatchedAt: new Date().toISOString(),
+                    ...extraUpdates,
+                },
+                budgetDate,
+            );
         };
 
         const markComplete = async () => {
@@ -551,7 +667,7 @@ function trackVideoProgress(media) {
         }, PROGRESS_SYNC_MS);
 
         activeVideoTracker = {
-            detach() {
+            async detach(forceFinalSync = false) {
                 if (syncTimer) {
                     window.clearInterval(syncTimer);
                 }
@@ -559,8 +675,8 @@ function trackVideoProgress(media) {
                 video.removeEventListener("pause", onPause);
                 video.removeEventListener("ended", onEnded);
                 video.removeEventListener("timeupdate", onTimeUpdate);
-                if (!video.paused && !video.ended) {
-                    syncProgress();
+                if (forceFinalSync || (!video.paused && !video.ended)) {
+                    await syncProgress({}, { force: forceFinalSync });
                 }
             },
         };
@@ -569,13 +685,14 @@ function trackVideoProgress(media) {
     attach();
 }
 
-function stopVideoTracking() {
+async function stopVideoTracking(forceFinalSync = false) {
     if (!activeVideoTracker) {
         return;
     }
 
-    activeVideoTracker.detach();
+    const tracker = activeVideoTracker;
     activeVideoTracker = null;
+    await tracker.detach(forceFinalSync);
 }
 
 function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
@@ -601,9 +718,10 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
               ? `${used} of ${limit} videos already added. Continuing makes this an intentional over-budget watch.`
               : `This will be ${isShort ? "a Short" : `video ${nextCount}`} of ${limit} today.`;
 
-        pendingPrompt = document.createElement("div");
-        pendingPrompt.className = "yt-budget-prompt-backdrop";
-        pendingPrompt.innerHTML = `
+        const promptElement = document.createElement("div");
+        pendingPrompt = promptElement;
+        promptElement.className = "yt-budget-prompt-backdrop";
+        promptElement.innerHTML = `
             <section class="yt-budget-prompt" role="dialog" aria-modal="true" aria-labelledby="yt-budget-prompt-title">
                 <p class="yt-budget-kicker">YouTube Budget</p>
                 <h2 id="yt-budget-prompt-title">${escapeHtml(title)}</h2>
@@ -616,9 +734,21 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
             </section>
         `;
 
+        let settled = false;
         const finish = (accepted) => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
             document.removeEventListener("keydown", onKeyDown);
-            removePrompt();
+            promptElement.remove();
+            if (pendingPrompt === promptElement) {
+                pendingPrompt = null;
+            }
+            if (activePrompt?.element === promptElement) {
+                activePrompt = null;
+            }
             resolve(accepted);
         };
         const onKeyDown = (event) => {
@@ -627,16 +757,21 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
             }
         };
 
-        pendingPrompt
+        activePrompt = {
+            element: promptElement,
+            cancel: () => finish(PROMPT_CANCELLED),
+        };
+
+        promptElement
             .querySelector(".yt-budget-close-tab")
             .addEventListener("click", () => finish(false));
-        pendingPrompt
+        promptElement
             .querySelector(".yt-budget-add-video")
             ?.addEventListener("click", () => finish(true));
 
         document.addEventListener("keydown", onKeyDown);
-        document.body.appendChild(pendingPrompt);
-        pendingPrompt
+        document.body.appendChild(promptElement);
+        promptElement
             .querySelector(".yt-budget-add-video, .yt-budget-close-tab")
             .focus();
     });
@@ -653,12 +788,17 @@ function showLimitLockedNotice(limit) {
 }
 
 function removePrompt() {
+    if (activePrompt) {
+        activePrompt.cancel();
+        return;
+    }
+
     pendingPrompt?.remove();
     pendingPrompt = null;
 }
 
-function pauseCurrentVideo() {
-    document.querySelector("video")?.pause();
+function pauseCurrentVideo(media) {
+    getTrackedVideoElement(media)?.pause();
 }
 
 function isHomePage() {
@@ -743,6 +883,27 @@ function getEntryPageUpdates(media) {
     };
 }
 
+function mergeEntryPageUpdates(entry, updates) {
+    return {
+        ...updates,
+        hashtags: mergeHashtags(entry.hashtags, updates.hashtags),
+    };
+}
+
+function mergeHashtags(existingTags, nextTags) {
+    const merged = [
+        ...(Array.isArray(existingTags) ? existingTags : []),
+        ...(Array.isArray(nextTags) ? nextTags : []),
+    ].filter(Boolean);
+
+    return [...new Set(merged)].slice(0, 12);
+}
+
+function getProgressPageUpdates(media) {
+    const { hashtags, ...updates } = getEntryPageUpdates(media);
+    return updates;
+}
+
 function getVideoTitle() {
     const title = document.title
         .replace(/^\(\d+\)\s*/, "")
@@ -790,18 +951,12 @@ async function getLedger() {
     return normalizeLedger(data[STORAGE_KEYS.ledger]);
 }
 
-function setLedger(ledger) {
-    return storageSet({
-        [STORAGE_KEYS.ledger]: normalizeLedger(ledger).slice(-MAX_LEDGER_ENTRIES),
-    });
-}
-
 function storageGet(keys) {
     return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
 }
 
-function storageSet(values) {
-    return new Promise((resolve) => chrome.storage.local.set(values, resolve));
+function sendRuntimeMessage(message) {
+    return new Promise((resolve) => chrome.runtime.sendMessage(message, resolve));
 }
 
 function normalizeSettings(value) {
@@ -882,10 +1037,64 @@ function isActiveLimitLock(limitLock) {
 
 function isTrackingCurrentMedia(media, video) {
     return (
-        media.key === currentMediaKey &&
+        isCurrentMedia(media) &&
         video.isConnected &&
-        document.querySelector("video") === video
+        getTrackedVideoElement(media) === video
     );
+}
+
+function isCurrentMedia(media) {
+    return media.key === currentMediaKey && getCurrentMedia()?.key === media.key;
+}
+
+function getTrackedVideoElement(media) {
+    if (media.type !== "short") {
+        return document.querySelector("video");
+    }
+
+    return getActiveShortVideoElement(media);
+}
+
+function getActiveShortVideoElement(media) {
+    const reels = [...document.querySelectorAll("ytd-reel-video-renderer")];
+    const matchingActiveReel = reels.find(
+        (reel) => isActiveShortReel(reel) && reelLinksToMedia(reel, media),
+    );
+    const matchingReel = matchingActiveReel || reels.find((reel) =>
+        reelLinksToMedia(reel, media),
+    );
+
+    return matchingReel?.querySelector("video") || null;
+}
+
+function isActiveShortReel(reel) {
+    return (
+        reel.hasAttribute("is-active") ||
+        reel.getAttribute("aria-hidden") === "false"
+    );
+}
+
+function reelLinksToMedia(reel, media) {
+    return [...reel.querySelectorAll("a[href]")].some(
+        (link) => getLinkedVideoId(link.href) === media.videoId,
+    );
+}
+
+function getLinkedVideoId(href) {
+    try {
+        const url = new URL(href);
+        if (url.pathname.startsWith("/shorts/")) {
+            return url.pathname.split("/").filter(Boolean)[1] || null;
+        }
+
+        if (url.pathname === "/watch") {
+            return url.searchParams.get("v");
+        }
+    } catch {
+        return null;
+    }
+
+    return null;
 }
 
 function normalizeLedger(value) {
@@ -915,6 +1124,7 @@ function normalizeLedger(value) {
             watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
                 ? Math.max(0, Number(entry.watchedSeconds))
                 : 0,
+            watchTimeTracked: entry.watchTimeTracked === true,
             hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
         }));
 }
@@ -927,6 +1137,10 @@ function findTodaysEntry(ledger, videoId) {
     return ledger.find(
         (entry) => entry.videoId === videoId && entry.budgetDate === todayKey(),
     );
+}
+
+function ledgerHasTodayEntry(ledger, videoId) {
+    return Array.isArray(ledger) && Boolean(findTodaysEntry(ledger, videoId));
 }
 
 function getContinueEntries(ledger) {
@@ -975,7 +1189,12 @@ function sumWatchedSeconds(entries) {
         }
 
         const duration = Number(entry.durationSeconds);
-        if (entry.completedAt && Number.isFinite(duration) && duration > 0) {
+        if (
+            !entry.watchTimeTracked &&
+            entry.completedAt &&
+            Number.isFinite(duration) &&
+            duration > 0
+        ) {
             return total + duration;
         }
 
