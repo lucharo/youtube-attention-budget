@@ -77,7 +77,7 @@ async function render() {
 
     remainingCount.textContent = String(remaining);
     summaryText.textContent = `${todayEntries.length} of ${settings.dailyLimit} videos added today. ${completedToday.length} finished.`;
-    statsText.textContent = `${formatDuration(watchedTodaySeconds)} watched today. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
+    statsText.textContent = `${formatDuration(watchedTodaySeconds)} watched from today's budget. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
 
     todayList.innerHTML = renderEntries(
         todayEntries.slice().reverse(),

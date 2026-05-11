@@ -36,7 +36,7 @@ function render() {
     const watchedWeekSeconds = sumWatchedSeconds(weekEntries);
     const hashtags = new Set(weekEntries.flatMap((entry) => entry.hashtags || []));
 
-    statsLine.textContent = `${ledger.length} budgeted videos saved locally. ${formatDuration(watchedTodaySeconds)} watched today. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
+    statsLine.textContent = `${ledger.length} budgeted videos saved locally. ${formatDuration(watchedTodaySeconds)} watched from today's budget. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
 
     if (!filteredEntries.length) {
         historyList.innerHTML = `<div class="empty">${query ? "No local budget history matches that search." : "No budget history yet. Approve a YouTube video and it will appear here."}</div>`;

@@ -126,7 +126,7 @@ async function handleRoute() {
 }
 
 async function handleMediaPage(media, settings) {
-    if (media.key === currentMediaKey) {
+    if (media.key === currentMediaKey && !pendingPrompt) {
         return;
     }
 
@@ -197,7 +197,7 @@ async function renderHomeGate(settings) {
             </form>
 
             <p class="yt-budget-search-stats">
-                Today: ${stats.used} of ${stats.limit} videos, ${formatDuration(stats.watchedTodaySeconds)} watched.
+                Today's budget: ${stats.used} of ${stats.limit} videos, ${formatDuration(stats.watchedTodaySeconds)} watched from today's picks.
                 Last 7 days: ${stats.weekCount} videos, ${formatDuration(stats.weekWatchedSeconds)} watched${stats.hashtagCount ? `, ${stats.hashtagCount} hashtags` : ""}.
             </p>
 
