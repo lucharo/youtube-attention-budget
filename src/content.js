@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
     dailyLimit: 10,
     blockHome: true,
     blockShorts: true,
+    limitLock: null,
 };
 
 const MAX_LEDGER_ENTRIES = 1000;
@@ -147,6 +148,7 @@ async function handleMediaPage(media, settings) {
         used: todayEntries.length,
         limit: settings.dailyLimit,
         shortsBlocked: media.type === "short" && settings.blockShorts,
+        limitLocked: isLimitLocked(settings),
     });
 
     if (!accepted) {
@@ -540,19 +542,24 @@ function stopVideoTracking() {
     activeVideoTracker = null;
 }
 
-function showVideoPrompt({ media, used, limit, shortsBlocked }) {
+function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
     return new Promise((resolve) => {
         removePrompt();
 
         const isOverLimit = used >= limit;
+        const hardLimitReached = isOverLimit && limitLocked;
         const nextCount = used + 1;
         const isShort = media.type === "short";
-        const title = shortsBlocked
+        const title = hardLimitReached
+            ? "Daily video limit is locked"
+            : shortsBlocked
             ? "Shorts are blocked by default"
             : isOverLimit
               ? "Today's budget is already full"
               : `Add this ${isShort ? "Short" : "video"} to today's budget?`;
-        const meter = shortsBlocked
+        const meter = hardLimitReached
+            ? `${used} of ${limit} videos are already in today's budget. Unlock the limit from the extension popup before adding another video.`
+            : shortsBlocked
             ? `You can close this tab or spend one of today's ${limit} budget slots on this Short.`
             : isOverLimit
               ? `${used} of ${limit} videos already added. Continuing makes this an intentional over-budget watch.`
@@ -566,9 +573,9 @@ function showVideoPrompt({ media, used, limit, shortsBlocked }) {
                 <h2 id="yt-budget-prompt-title">${escapeHtml(title)}</h2>
                 <p class="yt-budget-video-title">${escapeHtml(getVideoTitle())}</p>
                 <p class="yt-budget-meter">${escapeHtml(meter)} Each new video is a conscious choice, not a time-boxed drift.</p>
-                <div class="yt-budget-prompt-actions">
+                <div class="yt-budget-prompt-actions${hardLimitReached ? " yt-budget-prompt-actions-single" : ""}">
                     <button type="button" class="yt-budget-close-tab">Close tab</button>
-                    <button type="button" class="yt-budget-add-video">${isOverLimit ? "Add over limit" : "Add to budget"}</button>
+                    ${hardLimitReached ? "" : `<button type="button" class="yt-budget-add-video">${isOverLimit ? "Add over limit" : "Add to budget"}</button>`}
                 </div>
             </section>
         `;
@@ -589,11 +596,13 @@ function showVideoPrompt({ media, used, limit, shortsBlocked }) {
             .addEventListener("click", () => finish(false));
         pendingPrompt
             .querySelector(".yt-budget-add-video")
-            .addEventListener("click", () => finish(true));
+            ?.addEventListener("click", () => finish(true));
 
         document.addEventListener("keydown", onKeyDown);
         document.body.appendChild(pendingPrompt);
-        pendingPrompt.querySelector(".yt-budget-add-video").focus();
+        pendingPrompt
+            .querySelector(".yt-budget-add-video, .yt-budget-close-tab")
+            .focus();
     });
 }
 
@@ -741,21 +750,24 @@ function storageSet(values) {
 
 function normalizeSettings(value) {
     const source = value && typeof value === "object" ? value : {};
+    const limitLock = normalizeLimitLock(source.limitLock);
+    const locked = isActiveLimitLock(limitLock);
 
     return {
         enabled:
-            typeof source.enabled === "boolean"
-                ? source.enabled
-                : DEFAULT_SETTINGS.enabled,
+            locked || typeof source.enabled !== "boolean"
+                ? DEFAULT_SETTINGS.enabled
+                : source.enabled,
         dailyLimit: sanitizeDailyLimit(source.dailyLimit),
         blockHome:
-            typeof source.blockHome === "boolean"
-                ? source.blockHome
-                : DEFAULT_SETTINGS.blockHome,
+            locked || typeof source.blockHome !== "boolean"
+                ? DEFAULT_SETTINGS.blockHome
+                : source.blockHome,
         blockShorts:
-            typeof source.blockShorts === "boolean"
-                ? source.blockShorts
-                : DEFAULT_SETTINGS.blockShorts,
+            locked || typeof source.blockShorts !== "boolean"
+                ? DEFAULT_SETTINGS.blockShorts
+                : source.blockShorts,
+        limitLock,
     };
 }
 
@@ -766,6 +778,39 @@ function sanitizeDailyLimit(value) {
     }
 
     return Math.min(numberValue, 100);
+}
+
+function normalizeLimitLock(value) {
+    if (!value || typeof value !== "object") {
+        return DEFAULT_SETTINGS.limitLock;
+    }
+
+    if (
+        typeof value.salt !== "string" ||
+        typeof value.pinHash !== "string" ||
+        typeof value.lockedUntil !== "string"
+    ) {
+        return DEFAULT_SETTINGS.limitLock;
+    }
+
+    return {
+        salt: value.salt,
+        pinHash: value.pinHash,
+        lockedUntil: value.lockedUntil,
+        createdAt:
+            typeof value.createdAt === "string"
+                ? value.createdAt
+                : new Date().toISOString(),
+    };
+}
+
+function isLimitLocked(settings) {
+    return isActiveLimitLock(settings.limitLock);
+}
+
+function isActiveLimitLock(limitLock) {
+    const lockedUntil = Date.parse(limitLock?.lockedUntil);
+    return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
 }
 
 function normalizeLedger(value) {

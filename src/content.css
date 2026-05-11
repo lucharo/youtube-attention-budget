@@ -321,6 +321,10 @@
     margin-top: 2px;
 }
 
+.yt-budget-prompt-actions-single {
+    grid-template-columns: 1fr;
+}
+
 .yt-budget-prompt-actions button {
     min-width: 0;
     min-height: 40px;

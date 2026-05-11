@@ -271,6 +271,12 @@ input:disabled {
     background: var(--soft);
 }
 
+button:disabled,
+input:disabled {
+    cursor: not-allowed;
+    opacity: 0.68;
+}
+
 .secondary-action {
     width: 100%;
 }

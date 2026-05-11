@@ -132,9 +132,9 @@ async function saveSettingsFromForm() {
     const currentSettings = await getSettings();
     const limitLocked = isLimitLocked(currentSettings);
     const settings = {
-        enabled: enabledToggle.checked,
-        blockHome: blockHomeToggle.checked,
-        blockShorts: blockShortsToggle.checked,
+        enabled: limitLocked ? true : enabledToggle.checked,
+        blockHome: limitLocked ? true : blockHomeToggle.checked,
+        blockShorts: limitLocked ? true : blockShortsToggle.checked,
         dailyLimit: limitLocked
             ? currentSettings.dailyLimit
             : sanitizeDailyLimit(dailyLimitInput.value),
@@ -169,6 +169,9 @@ async function lockDailyLimit(event) {
     const lockedUntil = new Date(Date.now() + durationHours * 60 * 60 * 1000);
     const settings = {
         ...currentSettings,
+        enabled: true,
+        blockHome: true,
+        blockShorts: true,
         dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
         limitLock: {
             salt,
@@ -212,6 +215,13 @@ async function unlockDailyLimit(event) {
 }
 
 async function clearToday() {
+    const settings = await getSettings();
+    if (isLimitLocked(settings)) {
+        setLockMessage("Unlock the daily limit before clearing today's budget.", "error");
+        await render();
+        return;
+    }
+
     const ledger = await getLedger();
     await storageSet({
         [STORAGE_KEYS.ledger]: ledger.filter(
@@ -241,22 +251,24 @@ function storageSet(values) {
 
 function normalizeSettings(value) {
     const source = value && typeof value === "object" ? value : {};
+    const limitLock = normalizeLimitLock(source.limitLock);
+    const locked = isActiveLimitLock(limitLock);
 
     return {
         enabled:
-            typeof source.enabled === "boolean"
-                ? source.enabled
-                : DEFAULT_SETTINGS.enabled,
+            locked || typeof source.enabled !== "boolean"
+                ? DEFAULT_SETTINGS.enabled
+                : source.enabled,
         dailyLimit: sanitizeDailyLimit(source.dailyLimit),
         blockHome:
-            typeof source.blockHome === "boolean"
-                ? source.blockHome
-                : DEFAULT_SETTINGS.blockHome,
+            locked || typeof source.blockHome !== "boolean"
+                ? DEFAULT_SETTINGS.blockHome
+                : source.blockHome,
         blockShorts:
-            typeof source.blockShorts === "boolean"
-                ? source.blockShorts
-                : DEFAULT_SETTINGS.blockShorts,
-        limitLock: normalizeLimitLock(source.limitLock),
+            locked || typeof source.blockShorts !== "boolean"
+                ? DEFAULT_SETTINGS.blockShorts
+                : source.blockShorts,
+        limitLock,
     };
 }
 
@@ -296,11 +308,15 @@ function normalizeLimitLock(value) {
 function renderLimitLock(settings) {
     const locked = isLimitLocked(settings);
     dailyLimitInput.disabled = locked;
+    enabledToggle.disabled = locked;
+    blockHomeToggle.disabled = locked;
+    blockShortsToggle.disabled = locked;
+    clearTodayButton.disabled = locked;
     limitLockForm.hidden = locked;
     limitUnlockForm.hidden = !locked;
 
     if (locked) {
-        limitLockStatus.textContent = `Locked until ${formatLockDate(new Date(settings.limitLock.lockedUntil))}.`;
+        limitLockStatus.textContent = `Locked until ${formatLockDate(new Date(settings.limitLock.lockedUntil))}. Extension controls and today's budget reset are locked too.`;
         return;
     }
 
@@ -313,7 +329,11 @@ function renderLimitLock(settings) {
 }
 
 function isLimitLocked(settings) {
-    const lockedUntil = Date.parse(settings.limitLock?.lockedUntil);
+    return isActiveLimitLock(settings.limitLock);
+}
+
+function isActiveLimitLock(limitLock) {
+    const lockedUntil = Date.parse(limitLock?.lockedUntil);
     return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
 }
 

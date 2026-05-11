@@ -15,6 +15,7 @@ A greenfield Chrome MV3 extension for making YouTube more deliberate:
 - block Shorts by default while still offering a budget prompt when a Short is opened
 - provide a local extension history page at `src/history.html`
 - lock the daily video limit with a local PIN for 1 hour, 4 hours, 24 hours, or 7 days
+- keep extension controls on, block today's budget reset, and remove over-limit adds while the local lock is active
 
 ## Load Locally
 
@@ -29,6 +30,6 @@ The extension does not read your full YouTube Watch Later playlist in the backgr
 
 Category and hashtag stats depend on what YouTube exposes on the watch page. Hashtags are captured opportunistically from visible hashtag links and titles; categories are not inferred when YouTube does not expose them.
 
-The limit lock is a friction tool, not a security boundary. The PIN is hashed before it is stored, but all settings are still local Chrome extension storage that a determined browser user can edit.
+The limit lock is a friction tool, not a security boundary. The PIN is hashed before it is stored, but all settings are still local Chrome extension storage that a determined browser user can edit. Browser extension managers can also disable or remove the extension; Chrome extensions cannot fully prevent that.
 
 There is no universal recommended number of YouTube videos for every adult. Useful reference points are the AAP Family Media Plan, CDC data on teen screen time, and Mayo Clinic guidance on the health benefits of cutting back screen time.
