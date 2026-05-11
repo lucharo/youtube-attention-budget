@@ -17,6 +17,7 @@ const panels = {
     today: document.getElementById("todayPanel"),
     history: document.getElementById("historyPanel"),
     settings: document.getElementById("settingsPanel"),
+    about: document.getElementById("aboutPanel"),
 };
 const remainingCount = document.getElementById("remainingCount");
 const summaryText = document.getElementById("summaryText");

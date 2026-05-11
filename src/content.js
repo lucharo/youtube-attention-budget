@@ -16,11 +16,13 @@ const MAX_LEDGER_ENTRIES = 1000;
 const ROUTE_CHECK_MS = 400;
 const WATCH_LATER_RETRY_MS = 600;
 const PROGRESS_SYNC_MS = 5000;
+const CONSENT_RETRY_MS = 1000;
 
 let currentUrl = window.location.href;
 let currentMediaKey = null;
 let routeTimer = null;
 let watchLaterRetryTimer = null;
+let consentRetryTimer = null;
 let activeVideoTracker = null;
 let pendingPrompt = null;
 
@@ -71,6 +73,7 @@ async function handleRoute() {
     const settings = await getSettings();
 
     if (!settings.enabled) {
+        clearConsentRetry();
         removeHomeGate();
         removePrompt();
         removeWatchLaterTools();
@@ -78,6 +81,18 @@ async function handleRoute() {
         currentMediaKey = null;
         return;
     }
+
+    if (hasYouTubeConsentScreen()) {
+        removeHomeGate();
+        removePrompt();
+        removeWatchLaterTools();
+        stopVideoTracking();
+        currentMediaKey = null;
+        scheduleConsentRetry();
+        return;
+    }
+
+    clearConsentRetry();
 
     if (isHomePage() && settings.blockHome) {
         currentMediaKey = null;
@@ -191,7 +206,7 @@ async function renderHomeGate(settings) {
 
             <aside class="yt-budget-principle">
                 <strong>Proactive search, not passive recommendations.</strong>
-                <span>Choose one video at a time before it enters your budget. A time limit cannot tell how many topics, creators, or context switches fit inside ten minutes; this extension makes each new video a conscious decision.</span>
+                <span>The algorithm can know us well enough to surface things we genuinely enjoy. It can also pull us into rabbit holes: opening video after video in new tabs, watching them all, then starting the loop again. YouTube Budget keeps proactive search and manual curation in front, so exploration stays aware instead of passively recommended.</span>
             </aside>
 
             ${renderContinueList(suggestions)}
@@ -293,6 +308,20 @@ function clearWatchLaterRetry() {
     if (watchLaterRetryTimer) {
         window.clearTimeout(watchLaterRetryTimer);
         watchLaterRetryTimer = null;
+    }
+}
+
+function scheduleConsentRetry() {
+    clearConsentRetry();
+    consentRetryTimer = window.setTimeout(() => {
+        handleRoute();
+    }, CONSENT_RETRY_MS);
+}
+
+function clearConsentRetry() {
+    if (consentRetryTimer) {
+        window.clearTimeout(consentRetryTimer);
+        consentRetryTimer = null;
     }
 }
 
@@ -592,6 +621,21 @@ function isShortsPage() {
 function isWatchLaterPage() {
     const params = new URLSearchParams(window.location.search);
     return window.location.pathname === "/playlist" && params.get("list") === "WL";
+}
+
+function hasYouTubeConsentScreen() {
+    if (!document.body) {
+        return false;
+    }
+
+    const text = document.body.textContent || "";
+    if (!text.includes("Before you continue to YouTube")) {
+        return false;
+    }
+
+    return [...document.querySelectorAll("button")].some((button) =>
+        /Accept|Reject|More options/i.test(button.textContent || button.ariaLabel || ""),
+    );
 }
 
 function getCurrentMedia() {

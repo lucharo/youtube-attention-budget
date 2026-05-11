@@ -80,7 +80,7 @@ h1 {
 
 .tabs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 6px;
     margin: 14px 0;
 }
@@ -159,6 +159,27 @@ input {
     padding: 12px;
     border-left: 4px solid var(--accent);
     background: #ffffff;
+}
+
+.about-copy {
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    background: #ffffff;
+}
+
+.about-copy strong {
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.35;
+}
+
+.about-copy p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
 }
 
 .text-link {
