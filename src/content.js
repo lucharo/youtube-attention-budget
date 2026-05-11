@@ -35,7 +35,10 @@ async function boot() {
     installStorageWatcher();
 
     const settings = await getSettings();
-    document.documentElement.classList.toggle("yt-budget-enabled", settings.enabled);
+    document.documentElement.classList.toggle(
+        "yt-budget-enabled",
+        getRuntimeSettings(settings).enabled,
+    );
 
     await handleRoute();
 }
@@ -47,9 +50,10 @@ function installStorageWatcher() {
         }
 
         const settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
+        const runtimeSettings = getRuntimeSettings(settings);
         document.documentElement.classList.toggle(
             "yt-budget-enabled",
-            settings.enabled,
+            runtimeSettings.enabled,
         );
 
         await handleRoute();
@@ -72,7 +76,7 @@ function installRouteWatcher() {
 }
 
 async function handleRoute() {
-    const settings = await getSettings();
+    const settings = getRuntimeSettings(await getSettings());
 
     if (!settings.enabled) {
         clearConsentRetry();
@@ -469,6 +473,10 @@ function trackVideoProgress(media) {
         watchedSeconds = Number(existingEntry?.watchedSeconds) || 0;
         lastStartedAt = video.paused ? null : Date.now();
 
+        if (!isTrackingCurrentMedia(media, video)) {
+            return;
+        }
+
         const accumulate = () => {
             if (!lastStartedAt) {
                 return;
@@ -483,6 +491,10 @@ function trackVideoProgress(media) {
         };
 
         const syncProgress = async (extraUpdates = {}) => {
+            if (!isTrackingCurrentMedia(media, video)) {
+                return;
+            }
+
             accumulate();
 
             await updateTodaysEntry(media.videoId, {
@@ -688,16 +700,7 @@ function hasYouTubeConsentScreen() {
         return true;
     }
 
-    const policyLinks = document.querySelectorAll(
-        [
-            'a[href*="policies.google.com/privacy"]',
-            'a[href*="policies.google.com/terms"]',
-            'a[href*="policies.google.com/technologies/cookies"]',
-            'a[href*="g.co/privacytools"]',
-        ].join(","),
-    );
-
-    return policyLinks.length >= 2 && document.querySelectorAll("button").length >= 2;
+    return false;
 }
 
 function getCurrentMedia() {
@@ -803,24 +806,35 @@ function storageSet(values) {
 
 function normalizeSettings(value) {
     const source = value && typeof value === "object" ? value : {};
-    const limitLock = normalizeLimitLock(source.limitLock);
-    const locked = isActiveLimitLock(limitLock);
 
     return {
         enabled:
-            locked || typeof source.enabled !== "boolean"
-                ? DEFAULT_SETTINGS.enabled
-                : source.enabled,
+            typeof source.enabled === "boolean"
+                ? source.enabled
+                : DEFAULT_SETTINGS.enabled,
         dailyLimit: sanitizeDailyLimit(source.dailyLimit),
         blockHome:
-            locked || typeof source.blockHome !== "boolean"
-                ? DEFAULT_SETTINGS.blockHome
-                : source.blockHome,
+            typeof source.blockHome === "boolean"
+                ? source.blockHome
+                : DEFAULT_SETTINGS.blockHome,
         blockShorts:
-            locked || typeof source.blockShorts !== "boolean"
-                ? DEFAULT_SETTINGS.blockShorts
-                : source.blockShorts,
-        limitLock,
+            typeof source.blockShorts === "boolean"
+                ? source.blockShorts
+                : DEFAULT_SETTINGS.blockShorts,
+        limitLock: normalizeLimitLock(source.limitLock),
+    };
+}
+
+function getRuntimeSettings(settings) {
+    if (!isLimitLocked(settings)) {
+        return settings;
+    }
+
+    return {
+        ...settings,
+        enabled: true,
+        blockHome: true,
+        blockShorts: true,
     };
 }
 
@@ -864,6 +878,14 @@ function isLimitLocked(settings) {
 function isActiveLimitLock(limitLock) {
     const lockedUntil = Date.parse(limitLock?.lockedUntil);
     return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
+}
+
+function isTrackingCurrentMedia(media, video) {
+    return (
+        media.key === currentMediaKey &&
+        video.isConnected &&
+        document.querySelector("video") === video
+    );
 }
 
 function normalizeLedger(value) {

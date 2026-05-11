@@ -69,9 +69,10 @@ async function render() {
     const watchedWeekSeconds = sumWatchedSeconds(weekEntries);
     const hashtags = new Set(weekEntries.flatMap((entry) => entry.hashtags || []));
 
-    enabledToggle.checked = settings.enabled;
-    blockHomeToggle.checked = settings.blockHome;
-    blockShortsToggle.checked = settings.blockShorts;
+    const locked = isLimitLocked(settings);
+    enabledToggle.checked = locked || settings.enabled;
+    blockHomeToggle.checked = locked || settings.blockHome;
+    blockShortsToggle.checked = locked || settings.blockShorts;
     dailyLimitInput.value = settings.dailyLimit;
     renderLimitLock(settings);
 
@@ -132,9 +133,11 @@ async function saveSettingsFromForm() {
     const currentSettings = await getSettings();
     const limitLocked = isLimitLocked(currentSettings);
     const settings = {
-        enabled: limitLocked ? true : enabledToggle.checked,
-        blockHome: limitLocked ? true : blockHomeToggle.checked,
-        blockShorts: limitLocked ? true : blockShortsToggle.checked,
+        enabled: limitLocked ? currentSettings.enabled : enabledToggle.checked,
+        blockHome: limitLocked ? currentSettings.blockHome : blockHomeToggle.checked,
+        blockShorts: limitLocked
+            ? currentSettings.blockShorts
+            : blockShortsToggle.checked,
         dailyLimit: limitLocked
             ? currentSettings.dailyLimit
             : sanitizeDailyLimit(dailyLimitInput.value),
@@ -169,9 +172,6 @@ async function lockDailyLimit(event) {
     const lockedUntil = new Date(Date.now() + durationHours * 60 * 60 * 1000);
     const settings = {
         ...currentSettings,
-        enabled: true,
-        blockHome: true,
-        blockShorts: true,
         dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
         limitLock: {
             salt,
@@ -251,24 +251,22 @@ function storageSet(values) {
 
 function normalizeSettings(value) {
     const source = value && typeof value === "object" ? value : {};
-    const limitLock = normalizeLimitLock(source.limitLock);
-    const locked = isActiveLimitLock(limitLock);
 
     return {
         enabled:
-            locked || typeof source.enabled !== "boolean"
-                ? DEFAULT_SETTINGS.enabled
-                : source.enabled,
+            typeof source.enabled === "boolean"
+                ? source.enabled
+                : DEFAULT_SETTINGS.enabled,
         dailyLimit: sanitizeDailyLimit(source.dailyLimit),
         blockHome:
-            locked || typeof source.blockHome !== "boolean"
-                ? DEFAULT_SETTINGS.blockHome
-                : source.blockHome,
+            typeof source.blockHome === "boolean"
+                ? source.blockHome
+                : DEFAULT_SETTINGS.blockHome,
         blockShorts:
-            locked || typeof source.blockShorts !== "boolean"
-                ? DEFAULT_SETTINGS.blockShorts
-                : source.blockShorts,
-        limitLock,
+            typeof source.blockShorts === "boolean"
+                ? source.blockShorts
+                : DEFAULT_SETTINGS.blockShorts,
+        limitLock: normalizeLimitLock(source.limitLock),
     };
 }
 
