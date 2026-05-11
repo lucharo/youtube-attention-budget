@@ -21,7 +21,7 @@
         </section>
 
         <nav class="tabs" aria-label="Popup sections">
-            <button type="button" class="tab active" data-tab="today">Today</button>
+            <button type="button" class="tab active" data-tab="today">24 hours</button>
             <button type="button" class="tab" data-tab="history">History</button>
             <button type="button" class="tab" data-tab="settings">Settings</button>
             <button type="button" class="tab" data-tab="about">About</button>
@@ -30,8 +30,8 @@
         <main>
             <section id="todayPanel" class="panel active">
                 <div id="todayList" class="video-list"></div>
-                <a id="budgetHistoryLink" class="text-link" href="./history.html" target="_blank">Open Budget History</a>
-                <a class="text-link" href="https://www.youtube.com/feed/history" target="_blank">Open YouTube History</a>
+                <a id="budgetHistoryLink" class="text-link" href="./history.html" target="_blank" rel="noopener noreferrer">Open Budget History</a>
+                <a class="text-link" href="https://www.youtube.com/feed/history" target="_blank" rel="noopener noreferrer">Open YouTube History</a>
             </section>
 
             <section id="historyPanel" class="panel">
@@ -44,7 +44,7 @@
                     <input id="enabledToggle" type="checkbox" />
                 </label>
                 <label class="field-row">
-                    <span>Cover YouTube home recommendations</span>
+                    <span>Disable YouTube home recommendations</span>
                     <input id="blockHomeToggle" type="checkbox" />
                 </label>
                 <label class="field-row">
@@ -52,12 +52,12 @@
                     <input id="blockShortsToggle" type="checkbox" />
                 </label>
                 <label class="field-stack">
-                    <span>Daily intentional video limit</span>
+                    <span>Daily video limit</span>
                     <input id="dailyLimitInput" type="number" min="1" max="100" step="1" />
                     <small id="limitLockStatus">Limit is editable.</small>
                 </label>
                 <form id="limitLockForm" class="field-stack">
-                    <span>Lock this video limit</span>
+                    <span>Strict mode for limit increases</span>
                     <input id="limitLockPinInput" type="password" inputmode="numeric" minlength="4" autocomplete="new-password" placeholder="Set a PIN" />
                     <select id="limitLockDurationInput" aria-label="Lock duration">
                         <option value="1">1 hour</option>
@@ -65,33 +65,33 @@
                         <option value="24">24 hours</option>
                         <option value="168">7 days</option>
                     </select>
-                    <button id="limitLockButton" type="submit" class="secondary-action">Lock current limit</button>
+                    <button id="limitLockButton" type="submit" class="secondary-action">Turn on strict mode</button>
                 </form>
                 <form id="limitUnlockForm" class="field-stack" hidden>
-                    <span>Unlock daily limit early</span>
+                    <span>Enter PIN to increase the limit</span>
                     <input id="limitUnlockPinInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter PIN" />
-                    <button id="limitUnlockButton" type="submit" class="secondary-action">Unlock limit</button>
+                    <button id="limitUnlockButton" type="submit" class="secondary-action">Increase limit</button>
                 </form>
                 <p id="limitLockMessage" class="status-message" aria-live="polite"></p>
-                <button id="clearTodayButton" type="button" class="secondary-action">Clear today's budget</button>
+                <button id="clearTodayButton" type="button" class="secondary-action">Clear last 24 hours</button>
             </section>
 
             <section id="aboutPanel" class="panel">
                 <div class="about-copy">
-                    <strong>Proactive search, manual curation, not passive recommendations.</strong>
+                    <strong>Search first. Recommendations off.</strong>
                     <p>
-                        The algorithm can know us well enough to surface content we genuinely enjoy. It can also take us into deep rabbit holes: opening many new videos in new tabs, watching them all, and then going again in attention-damaging loops.
+                        YouTube is good at finding things we like. That is useful. It can also turn one good video into a long trail of tabs.
                     </p>
                     <p>
-                        That process can be beneficial and enjoyable at times, and detrimental at others. YouTube Budget gives people tools to explore while practising more aware information consumption choices.
+                        YouTube Budget keeps search, subscriptions, and Watch Later available, but removes the home feed and asks before a video enters your 24-hour budget.
                     </p>
                     <p>
-                        There is no universal recommended number of YouTube videos for every adult. A useful budget is the number that still leaves room for sleep, movement, relationships, work, and the kind of attention you want to practise.
+                        There is no universal right number of YouTube videos for every adult. A useful limit is one that still leaves room for sleep, movement, work, and the attention you want to keep.
                     </p>
                     <div class="resource-links" aria-label="Related resources">
-                        <a href="https://www.healthychildren.org/English/family-life/Media/Pages/helping-kids-thrive-in-a-digital-world-AAP-policy-explained.aspx" target="_blank">AAP media guidance</a>
-                        <a href="https://www.cdc.gov/nchs/products/databriefs/db513.htm" target="_blank">CDC teen screen-time data</a>
-                        <a href="https://newsnetwork.mayoclinic.org/discussion/mayo-clinic-q-and-a-4-health-benefits-to-cutting-back-screen-time/" target="_blank">Mayo Clinic screen-time tips</a>
+                        <a href="https://www.healthychildren.org/English/family-life/Media/Pages/helping-kids-thrive-in-a-digital-world-AAP-policy-explained.aspx" target="_blank" rel="noopener noreferrer">AAP media guidance</a>
+                        <a href="https://www.cdc.gov/nchs/products/databriefs/db513.htm" target="_blank" rel="noopener noreferrer">CDC teen screen-time data</a>
+                        <a href="https://newsnetwork.mayoclinic.org/discussion/mayo-clinic-q-and-a-4-health-benefits-to-cutting-back-screen-time/" target="_blank" rel="noopener noreferrer">Mayo Clinic screen-time tips</a>
                     </div>
                 </div>
             </section>

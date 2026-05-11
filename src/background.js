@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
 
 const LEDGER_LOCK_NAME = "yt-budget-ledger";
 const MAX_LEDGER_ENTRIES = 1000;
+const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "close-current-tab") {
@@ -26,7 +27,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     if (message.type === "add-media-to-ledger") {
         runLedgerOperation(() => addMediaToLedger(message))
-            .then((added) => sendResponse({ ok: true, added }))
+            .then((result) => sendResponse({ ok: true, ...result }))
             .catch((error) => sendResponse({ ok: false, error: String(error) }));
         return true;
     }
@@ -39,8 +40,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === "clear-today-ledger") {
-        runLedgerOperation(() => clearTodayLedger(message.budgetDate))
+        runLedgerOperation(clearTodayLedger)
             .then((cleared) => sendResponse({ ok: true, cleared }))
+            .catch((error) => sendResponse({ ok: false, error: String(error) }));
+        return true;
+    }
+
+    if (message.type === "enable-strict-mode") {
+        runLedgerOperation(() => enableStrictMode(message))
+            .then((result) => sendResponse({ ok: true, ...result }))
+            .catch((error) => sendResponse({ ok: false, error: String(error) }));
+        return true;
+    }
+
+    if (message.type === "save-settings") {
+        runLedgerOperation(() => saveSettings(message))
+            .then((result) => sendResponse({ ok: true, ...result }))
+            .catch((error) => sendResponse({ ok: false, error: String(error) }));
+        return true;
+    }
+
+    if (message.type === "increase-daily-limit") {
+        runLedgerOperation(() => increaseDailyLimit(message))
+            .then((result) => sendResponse({ ok: true, ...result }))
             .catch((error) => sendResponse({ ok: false, error: String(error) }));
         return true;
     }
@@ -58,24 +80,29 @@ async function addMediaToLedger(message) {
     const media = message.media || {};
     const pageUpdates = message.pageUpdates || {};
     if (typeof media.videoId !== "string" || typeof media.type !== "string") {
-        return false;
+        return { added: false, budgetDate: todayKey() };
     }
 
     const settings = await getSettings();
     const ledger = await getLedger();
     const budgetDate = todayKey();
-    const todayEntries = ledger.filter((entry) => entry.budgetDate === budgetDate);
+    const budgetWindowEntries = getBudgetWindowEntries(ledger);
+    const existingEntry = budgetWindowEntries.find(
+        (entry) => entry.videoId === media.videoId,
+    );
 
-    if (
-        ledger.some(
-            (entry) => entry.videoId === media.videoId && entry.budgetDate === budgetDate,
-        )
-    ) {
-        return true;
+    if (existingEntry) {
+        return {
+            added: true,
+            budgetDate: existingEntry.budgetDate,
+        };
     }
 
-    if (isLimitLocked(settings) && todayEntries.length >= settings.dailyLimit) {
-        return false;
+    if (isLimitLocked(settings) && budgetWindowEntries.length >= settings.dailyLimit) {
+        return {
+            added: false,
+            budgetDate,
+        };
     }
 
     const entry = {
@@ -99,13 +126,16 @@ async function addMediaToLedger(message) {
         completedAt: null,
         durationSeconds: null,
         watchedSeconds: 0,
-        watchTimeTracked: true,
+        watchTimeTracked: false,
         lastWatchedAt: null,
         hashtags: Array.isArray(pageUpdates.hashtags) ? pageUpdates.hashtags : [],
     };
 
     await setLedger([...ledger, entry]);
-    return true;
+    return {
+        added: true,
+        budgetDate,
+    };
 }
 
 async function updateTodaysEntry(message) {
@@ -146,14 +176,99 @@ async function updateTodaysEntry(message) {
     );
 }
 
-async function clearTodayLedger(budgetDate) {
+async function clearTodayLedger() {
     if (isLimitLocked(await getSettings())) {
         return false;
     }
 
     const ledger = await getLedger();
-    await setLedger(ledger.filter((entry) => entry.budgetDate !== budgetDate));
+    await setLedger(ledger.filter((entry) => !isWithinBudgetWindow(entry)));
     return true;
+}
+
+async function enableStrictMode(message) {
+    const requestedSettings = normalizeSettings(message.settings);
+    if (!isLimitLocked(requestedSettings)) {
+        return { saved: false, reason: "invalid-lock" };
+    }
+
+    const currentSettings = await getSettings();
+    if (isLimitLocked(currentSettings)) {
+        return { saved: false, reason: "already-active" };
+    }
+
+    const nextSettings = {
+        ...currentSettings,
+        enabled: requestedSettings.enabled,
+        blockHome: requestedSettings.blockHome,
+        blockShorts: requestedSettings.blockShorts,
+        dailyLimit: requestedSettings.dailyLimit,
+        limitLock: requestedSettings.limitLock,
+    };
+
+    await storageSet({ [STORAGE_KEYS.settings]: nextSettings });
+    return { saved: true, settings: nextSettings };
+}
+
+async function saveSettings(message) {
+    const currentSettings = await getSettings();
+    const updates =
+        message.updates && typeof message.updates === "object" ? message.updates : {};
+    const nextSettings = {
+        ...currentSettings,
+        enabled:
+            typeof updates.enabled === "boolean"
+                ? updates.enabled
+                : currentSettings.enabled,
+        blockHome:
+            typeof updates.blockHome === "boolean"
+                ? updates.blockHome
+                : currentSettings.blockHome,
+        blockShorts:
+            typeof updates.blockShorts === "boolean"
+                ? updates.blockShorts
+                : currentSettings.blockShorts,
+        dailyLimit:
+            Object.prototype.hasOwnProperty.call(updates, "dailyLimit")
+                ? sanitizeDailyLimit(updates.dailyLimit)
+                : currentSettings.dailyLimit,
+    };
+
+    if (
+        isLimitLocked(currentSettings) &&
+        nextSettings.dailyLimit > currentSettings.dailyLimit
+    ) {
+        return {
+            saved: false,
+            reason: "pin-required",
+            settings: currentSettings,
+        };
+    }
+
+    await storageSet({ [STORAGE_KEYS.settings]: nextSettings });
+    return { saved: true, settings: nextSettings };
+}
+
+async function increaseDailyLimit(message) {
+    const currentSettings = await getSettings();
+    const requestedLimit = sanitizeDailyLimit(message.dailyLimit);
+    if (requestedLimit <= currentSettings.dailyLimit) {
+        return { saved: false, reason: "not-increase", settings: currentSettings };
+    }
+
+    if (isLimitLocked(currentSettings)) {
+        const accepted = await verifyPin(String(message.pin || ""), currentSettings.limitLock);
+        if (!accepted) {
+            return { saved: false, reason: "invalid-pin", settings: currentSettings };
+        }
+    }
+
+    const nextSettings = {
+        ...currentSettings,
+        dailyLimit: requestedLimit,
+    };
+    await storageSet({ [STORAGE_KEYS.settings]: nextSettings });
+    return { saved: true, settings: nextSettings };
 }
 
 async function getSettings() {
@@ -237,6 +352,32 @@ function normalizeLimitLock(value) {
 function isLimitLocked(settings) {
     const lockedUntil = Date.parse(settings.limitLock?.lockedUntil);
     return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
+}
+
+async function verifyPin(pin, limitLock) {
+    if (!pin || !limitLock) {
+        return false;
+    }
+
+    const pinHash = await hashPin(pin, limitLock.salt);
+    return pinHash === limitLock.pinHash;
+}
+
+async function hashPin(pin, salt) {
+    const encoded = new TextEncoder().encode(`${salt}:${pin}`);
+    const digest = await crypto.subtle.digest("SHA-256", encoded);
+    return [...new Uint8Array(digest)]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+}
+
+function getBudgetWindowEntries(ledger) {
+    return ledger.filter(isWithinBudgetWindow);
+}
+
+function isWithinBudgetWindow(entry) {
+    const timestamp = Date.parse(entry.addedAt);
+    return Number.isFinite(timestamp) && Date.now() - timestamp <= BUDGET_WINDOW_MS;
 }
 
 function normalizeLedger(value) {

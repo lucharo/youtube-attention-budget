@@ -17,6 +17,7 @@ const ROUTE_CHECK_MS = 400;
 const WATCH_LATER_RETRY_MS = 600;
 const PROGRESS_SYNC_MS = 5000;
 const CONSENT_RETRY_MS = 1000;
+const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PROMPT_CANCELLED = Symbol("yt-budget-prompt-cancelled");
 
 let currentUrl = window.location.href;
@@ -27,7 +28,11 @@ let watchLaterObserver = null;
 let watchLaterRowsHost = null;
 let consentRetryTimer = null;
 let lockExpiryTimer = null;
+let homeGateRenderToken = 0;
+let watchLaterRenderToken = 0;
 let activeVideoTracker = null;
+let videoTrackerGeneration = 0;
+let videoTrackerRetryTimer = null;
 let pendingPrompt = null;
 let activePrompt = null;
 
@@ -70,8 +75,8 @@ function installStorageWatcher() {
         const currentEntryWasRemoved =
             currentMedia &&
             currentMedia.key === currentMediaKey &&
-            ledgerHasTodayEntry(ledgerChange.oldValue, currentMedia.videoId) &&
-            !ledgerHasTodayEntry(ledgerChange.newValue, currentMedia.videoId);
+            ledgerHasBudgetWindowEntry(ledgerChange.oldValue, currentMedia.videoId) &&
+            !ledgerHasBudgetWindowEntry(ledgerChange.newValue, currentMedia.videoId);
         const shouldHandleLedgerChange =
             ledgerChange &&
             !pendingPrompt &&
@@ -173,19 +178,20 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    const todayEntries = getTodayEntries(ledger);
-    const existingEntry = findTodaysEntry(ledger, media.videoId);
+    const budgetWindowEntries = getBudgetWindowEntries(ledger);
+    const existingEntry = findBudgetWindowEntry(ledger, media.videoId);
 
     if (existingEntry) {
         await updateTodaysEntry(
             media.videoId,
             mergeEntryPageUpdates(existingEntry, getEntryPageUpdates(media)),
+            existingEntry.budgetDate,
         );
         if (!isCurrentMedia(media)) {
             return;
         }
         removePrompt();
-        trackVideoProgress(media);
+        trackVideoProgress(media, existingEntry.budgetDate);
         return;
     }
 
@@ -196,7 +202,7 @@ async function handleMediaPage(media, settings, options = {}) {
 
     const accepted = await showVideoPrompt({
         media,
-        used: todayEntries.length,
+        used: budgetWindowEntries.length,
         limit: settings.dailyLimit,
         shortsBlocked: media.type === "short" && settings.blockShorts,
         limitLocked: isLimitLocked(settings),
@@ -215,16 +221,16 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    const added = await addMediaToLedger(media);
+    const addResult = await addMediaToLedger(media);
     if (!isCurrentMedia(media)) {
         return;
     }
 
-    if (added === null) {
+    if (addResult === null) {
         return;
     }
 
-    if (!added) {
+    if (!addResult.added) {
         const noticeResult = await showLimitLockedNotice(settings.dailyLimit);
         if (noticeResult === PROMPT_CANCELLED || !isCurrentMedia(media)) {
             return;
@@ -234,13 +240,29 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    trackVideoProgress(media);
+    trackVideoProgress(media, addResult.budgetDate);
 }
 
 async function renderHomeGate(settings) {
+    const renderToken = ++homeGateRenderToken;
     document.documentElement.classList.add("yt-budget-home-gated");
 
     const ledger = await getLedger();
+    if (!isCurrentHomeGateRender(renderToken)) {
+        return;
+    }
+
+    const latestSettings = getRuntimeSettings(await getSettings());
+    if (
+        !isCurrentHomeGateRender(renderToken) ||
+        !latestSettings.enabled ||
+        !latestSettings.blockHome
+    ) {
+        removeHomeGate();
+        return;
+    }
+
+    settings = latestSettings;
     const stats = getBudgetStats(ledger, settings);
     const suggestions = getContinueEntries(ledger);
 
@@ -271,8 +293,8 @@ async function renderHomeGate(settings) {
             </form>
 
             <p class="yt-budget-search-stats">
-                Today's budget: ${stats.used} of ${stats.limit} videos, ${formatDuration(stats.watchedTodaySeconds)} watched from today's picks.
-                Last 7 days: ${stats.weekCount} videos, ${formatDuration(stats.weekWatchedSeconds)} watched${stats.hashtagCount ? `, ${stats.hashtagCount} hashtags` : ""}.
+                Last 24 hours: ${stats.used} of ${stats.limit} videos added, ${formatDuration(stats.watchedWindowSeconds)} watched on those videos.
+                Last 7 days: ${stats.weekCount} videos added, ${formatDuration(stats.weekWatchedSeconds)} watched on those videos${stats.hashtagCount ? `, ${stats.hashtagCount} hashtags` : ""}.
             </p>
 
             <nav class="yt-budget-home-links" aria-label="YouTube navigation">
@@ -284,12 +306,12 @@ async function renderHomeGate(settings) {
 
             <div class="yt-budget-budget-line" aria-live="polite">
                 <strong>${stats.remaining}</strong>
-                <span>${stats.remaining === 1 ? "budget slot" : "budget slots"} left today</span>
+                <span>${stats.remaining === 1 ? "video" : "videos"} left in this 24-hour window</span>
             </div>
 
             <aside class="yt-budget-principle">
-                <strong>Proactive search, not passive recommendations.</strong>
-                <span>The algorithm can know us well enough to surface things we genuinely enjoy. It can also pull us into rabbit holes: opening video after video in new tabs, watching them all, then starting the loop again. YouTube Budget keeps proactive search and manual curation in front, so exploration stays aware instead of passively recommended.</span>
+                <strong>Search first. Recommendations off.</strong>
+                <span>YouTube is good at finding things we like. That can be useful, and it can also turn one good video into a long trail of tabs. YouTube Budget keeps search, subscriptions, and Watch Later available while removing the home feed.</span>
             </aside>
 
             ${renderContinueList(suggestions)}
@@ -319,7 +341,7 @@ function renderContinueList(entries) {
     if (!entries.length) {
         return `
             <div class="yt-budget-empty">
-                Watch Later stays manual. Budget entries are created only after you approve a specific video.
+                Watch Later stays manual. Videos enter the budget only after you approve them.
             </div>
         `;
     }
@@ -344,6 +366,7 @@ function renderContinueList(entries) {
 }
 
 async function renderWatchLaterTools(settings) {
+    const renderToken = ++watchLaterRenderToken;
     document.documentElement.classList.add("yt-budget-watch-later-page");
 
     const host =
@@ -360,9 +383,21 @@ async function renderWatchLaterTools(settings) {
     watchLaterRowsHost = host;
 
     const ledger = await getLedger();
-    if (!isWatchLaterPage() || !host.isConnected) {
+    if (!isCurrentWatchLaterRender(renderToken) || !host.isConnected) {
         return;
     }
+
+    const latestSettings = getRuntimeSettings(await getSettings());
+    if (
+        !isCurrentWatchLaterRender(renderToken) ||
+        !latestSettings.enabled ||
+        !isWatchLaterPage()
+    ) {
+        removeWatchLaterTools();
+        return;
+    }
+
+    settings = latestSettings;
 
     let tools = document.querySelector(".yt-budget-watch-later-tools");
     if (!tools) {
@@ -380,7 +415,7 @@ async function renderWatchLaterTools(settings) {
     tools.innerHTML = `
         <div>
             <p class="yt-budget-tool-title">Watch Later</p>
-            <p class="yt-budget-tool-copy">${stats.remaining} ${stats.remaining === 1 ? "budget slot" : "budget slots"} left today. Search and shuffle use the videos currently loaded on this page.</p>
+            <p class="yt-budget-tool-copy">${stats.remaining} ${stats.remaining === 1 ? "video" : "videos"} left in this 24-hour window. Search and shuffle use the videos currently loaded on this page.</p>
         </div>
         <div class="yt-budget-watch-later-actions">
             <input type="search" class="yt-budget-watch-later-search" placeholder="Search Watch Later" autocomplete="off" />
@@ -510,17 +545,27 @@ function getRowTitle(row) {
 }
 
 function removeHomeGate() {
+    homeGateRenderToken += 1;
     document.documentElement.classList.remove("yt-budget-home-gated");
     document.querySelector(".yt-budget-home-gate")?.remove();
 }
 
+function isCurrentHomeGateRender(renderToken) {
+    return renderToken === homeGateRenderToken && isHomePage();
+}
+
 function removeWatchLaterTools() {
+    watchLaterRenderToken += 1;
     clearWatchLaterRetry();
     disconnectWatchLaterObserver();
     filterWatchLaterRows("");
     watchLaterRowsHost = null;
     document.documentElement.classList.remove("yt-budget-watch-later-page");
     document.querySelector(".yt-budget-watch-later-tools")?.remove();
+}
+
+function isCurrentWatchLaterRender(renderToken) {
+    return renderToken === watchLaterRenderToken && isWatchLaterPage();
 }
 
 async function addMediaToLedger(media) {
@@ -541,7 +586,10 @@ async function addMediaToLedger(media) {
         return null;
     }
 
-    return Boolean(response?.added);
+    return {
+        added: Boolean(response.added),
+        budgetDate: typeof response.budgetDate === "string" ? response.budgetDate : todayKey(),
+    };
 }
 
 async function updateTodaysEntry(videoId, updates, budgetDate = todayKey()) {
@@ -553,14 +601,23 @@ async function updateTodaysEntry(videoId, updates, budgetDate = todayKey()) {
     });
 }
 
-async function trackVideoProgress(media) {
+async function trackVideoProgress(media, budgetDate = todayKey()) {
     await stopVideoTracking(true);
+    const trackerGeneration = ++videoTrackerGeneration;
 
     const attach = async () => {
+        if (trackerGeneration !== videoTrackerGeneration) {
+            return;
+        }
+
+        videoTrackerRetryTimer = null;
         const video = getTrackedVideoElement(media);
         if (!video || media.key !== currentMediaKey) {
-            if (media.key === currentMediaKey) {
-                window.setTimeout(attach, 500);
+            if (
+                media.key === currentMediaKey &&
+                trackerGeneration === videoTrackerGeneration
+            ) {
+                videoTrackerRetryTimer = window.setTimeout(attach, 500);
             }
             return;
         }
@@ -569,7 +626,6 @@ async function trackVideoProgress(media) {
         let lastStartedAt = null;
         let completed = false;
         let syncTimer = null;
-        const budgetDate = todayKey();
         let lastEntryPageUpdates = getProgressPageUpdates(media);
 
         lastStartedAt = video.paused ? null : Date.now();
@@ -686,6 +742,12 @@ async function trackVideoProgress(media) {
 }
 
 async function stopVideoTracking(forceFinalSync = false) {
+    videoTrackerGeneration += 1;
+    if (videoTrackerRetryTimer) {
+        window.clearTimeout(videoTrackerRetryTimer);
+        videoTrackerRetryTimer = null;
+    }
+
     if (!activeVideoTracker) {
         return;
     }
@@ -704,19 +766,19 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
         const nextCount = used + 1;
         const isShort = media.type === "short";
         const title = hardLimitReached
-            ? "Daily video limit is locked"
+            ? "Daily video limit reached"
             : shortsBlocked
             ? "Shorts are blocked by default"
             : isOverLimit
-              ? "Today's budget is already full"
-              : `Add this ${isShort ? "Short" : "video"} to today's budget?`;
+              ? "Daily video limit reached"
+              : `Add this ${isShort ? "Short" : "video"} to your budget?`;
         const meter = hardLimitReached
-            ? `${used} of ${limit} videos are already in today's budget. Unlock the limit from the extension popup before adding another video.`
+            ? `You have used ${used} of ${limit} videos in the last 24 hours. Raise the limit from the extension popup to add another.`
             : shortsBlocked
-            ? `You can close this tab or spend one of today's ${limit} budget slots on this Short.`
+            ? `Shorts are blocked. You can close this tab or use one of your ${limit} video slots.`
             : isOverLimit
-              ? `${used} of ${limit} videos already added. Continuing makes this an intentional over-budget watch.`
-              : `This will be ${isShort ? "a Short" : `video ${nextCount}`} of ${limit} today.`;
+              ? `You have used ${used} of ${limit} videos in the last 24 hours. You can still add this one.`
+              : `This will be ${isShort ? "a Short" : `video ${nextCount}`} of ${limit} in the last 24 hours.`;
 
         const promptElement = document.createElement("div");
         pendingPrompt = promptElement;
@@ -726,10 +788,10 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
                 <p class="yt-budget-kicker">YouTube Budget</p>
                 <h2 id="yt-budget-prompt-title">${escapeHtml(title)}</h2>
                 <p class="yt-budget-video-title">${escapeHtml(getVideoTitle())}</p>
-                <p class="yt-budget-meter">${escapeHtml(meter)} Each new video is a conscious choice, not a time-boxed drift.</p>
+                <p class="yt-budget-meter">${escapeHtml(meter)}</p>
                 <div class="yt-budget-prompt-actions${hardLimitReached ? " yt-budget-prompt-actions-single" : ""}">
                     <button type="button" class="yt-budget-close-tab">Close tab</button>
-                    ${hardLimitReached ? "" : `<button type="button" class="yt-budget-add-video">${isOverLimit ? "Add over limit" : "Add to budget"}</button>`}
+                    ${hardLimitReached ? "" : `<button type="button" class="yt-budget-add-video">${isOverLimit ? "Add anyway" : "Add video"}</button>`}
                 </div>
             </section>
         `;
@@ -981,16 +1043,7 @@ function normalizeSettings(value) {
 }
 
 function getRuntimeSettings(settings) {
-    if (!isLimitLocked(settings)) {
-        return settings;
-    }
-
-    return {
-        ...settings,
-        enabled: true,
-        blockHome: true,
-        blockShorts: true,
-    };
+    return settings;
 }
 
 function sanitizeDailyLimit(value) {
@@ -1057,14 +1110,20 @@ function getTrackedVideoElement(media) {
 
 function getActiveShortVideoElement(media) {
     const reels = [...document.querySelectorAll("ytd-reel-video-renderer")];
+    const activeReel = reels.find(isActiveShortReel);
     const matchingActiveReel = reels.find(
         (reel) => isActiveShortReel(reel) && reelLinksToMedia(reel, media),
     );
-    const matchingReel = matchingActiveReel || reels.find((reel) =>
-        reelLinksToMedia(reel, media),
-    );
+    const matchingReel =
+        matchingActiveReel ||
+        reels.find((reel) => reelLinksToMedia(reel, media)) ||
+        activeReel;
 
-    return matchingReel?.querySelector("video") || null;
+    return (
+        matchingReel?.querySelector("video") ||
+        document.querySelector("ytd-shorts video, ytd-reel-video-renderer video") ||
+        null
+    );
 }
 
 function isActiveShortReel(reel) {
@@ -1129,31 +1188,31 @@ function normalizeLedger(value) {
         }));
 }
 
-function getTodayEntries(ledger) {
-    return ledger.filter((entry) => entry.budgetDate === todayKey());
+function getBudgetWindowEntries(ledger) {
+    return ledger.filter(isWithinBudgetWindow);
 }
 
-function findTodaysEntry(ledger, videoId) {
+function findBudgetWindowEntry(ledger, videoId) {
     return ledger.find(
-        (entry) => entry.videoId === videoId && entry.budgetDate === todayKey(),
+        (entry) => entry.videoId === videoId && isWithinBudgetWindow(entry),
     );
 }
 
-function ledgerHasTodayEntry(ledger, videoId) {
-    return Array.isArray(ledger) && Boolean(findTodaysEntry(ledger, videoId));
+function ledgerHasBudgetWindowEntry(ledger, videoId) {
+    return Array.isArray(ledger) && Boolean(findBudgetWindowEntry(ledger, videoId));
 }
 
 function getContinueEntries(ledger) {
-    const todayEntries = getTodayEntries(ledger);
-    const openToday = todayEntries.filter((entry) => !entry.completedAt);
+    const budgetWindowEntries = getBudgetWindowEntries(ledger);
+    const openBudgetEntries = budgetWindowEntries.filter((entry) => !entry.completedAt);
     const completed = ledger.filter((entry) => entry.completedAt);
 
-    return (openToday.length ? openToday : completed).slice(-3).reverse();
+    return (openBudgetEntries.length ? openBudgetEntries : completed).slice(-3).reverse();
 }
 
 function getBudgetStats(ledger, settings) {
-    const todayEntries = getTodayEntries(ledger);
-    const lastWeekEntries = ledger.filter((entry) => isWithinLastDays(entry, 7));
+    const budgetWindowEntries = getBudgetWindowEntries(ledger);
+    const lastWeekEntries = ledger.filter((entry) => isAddedWithinLastDays(entry, 7));
     const hashtags = new Set(
         lastWeekEntries.flatMap((entry) =>
             Array.isArray(entry.hashtags) ? entry.hashtags : [],
@@ -1161,19 +1220,24 @@ function getBudgetStats(ledger, settings) {
     );
 
     return {
-        used: todayEntries.length,
+        used: budgetWindowEntries.length,
         limit: settings.dailyLimit,
-        remaining: Math.max(settings.dailyLimit - todayEntries.length, 0),
-        completedToday: todayEntries.filter((entry) => entry.completedAt).length,
-        watchedTodaySeconds: sumWatchedSeconds(todayEntries),
+        remaining: Math.max(settings.dailyLimit - budgetWindowEntries.length, 0),
+        completedWindow: budgetWindowEntries.filter((entry) => entry.completedAt).length,
+        watchedWindowSeconds: sumWatchedSeconds(budgetWindowEntries),
         weekCount: lastWeekEntries.length,
         weekWatchedSeconds: sumWatchedSeconds(lastWeekEntries),
         hashtagCount: hashtags.size,
     };
 }
 
-function isWithinLastDays(entry, days) {
-    const timestamp = Date.parse(entry.lastWatchedAt || entry.completedAt || entry.addedAt);
+function isWithinBudgetWindow(entry) {
+    const timestamp = Date.parse(entry.addedAt);
+    return Number.isFinite(timestamp) && Date.now() - timestamp <= BUDGET_WINDOW_MS;
+}
+
+function isAddedWithinLastDays(entry, days) {
+    const timestamp = Date.parse(entry.addedAt);
     if (!Number.isFinite(timestamp)) {
         return false;
     }

@@ -9,6 +9,8 @@ const shuffleHistory = document.getElementById("shuffleHistory");
 const statsLine = document.getElementById("statsLine");
 const historyList = document.getElementById("historyList");
 
+const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 let ledger = [];
 let filteredEntries = [];
 
@@ -37,14 +39,12 @@ function render() {
         .slice()
         .reverse();
 
-    const weekEntries = ledger.filter((entry) => isWithinLastDays(entry, 7));
-    const watchedTodaySeconds = sumWatchedSeconds(
-        ledger.filter((entry) => entry.budgetDate === todayKey()),
-    );
+    const weekEntries = ledger.filter((entry) => isAddedWithinLastDays(entry, 7));
+    const watchedWindowSeconds = sumWatchedSeconds(getBudgetWindowEntries(ledger));
     const watchedWeekSeconds = sumWatchedSeconds(weekEntries);
     const hashtags = new Set(weekEntries.flatMap((entry) => entry.hashtags || []));
 
-    statsLine.textContent = `${ledger.length} budgeted videos saved locally. ${formatDuration(watchedTodaySeconds)} watched from today's budget. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
+    statsLine.textContent = `${ledger.length} budgeted videos saved locally. ${formatDuration(watchedWindowSeconds)} watched on videos added in the last 24 hours. ${weekEntries.length} videos added in the last 7 days, ${formatDuration(watchedWeekSeconds)} watched${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
 
     if (!filteredEntries.length) {
         historyList.innerHTML = `<div class="empty">${query ? "No local budget history matches that search." : "No budget history yet. Approve a YouTube video and it will appear here."}</div>`;
@@ -164,13 +164,22 @@ function normalizeLedger(value) {
         }));
 }
 
-function isWithinLastDays(entry, days) {
-    const timestamp = Date.parse(entry.lastWatchedAt || entry.completedAt || entry.addedAt);
+function isAddedWithinLastDays(entry, days) {
+    const timestamp = Date.parse(entry.addedAt);
     if (!Number.isFinite(timestamp)) {
         return false;
     }
 
     return Date.now() - timestamp <= days * 24 * 60 * 60 * 1000;
+}
+
+function getBudgetWindowEntries(entries) {
+    return entries.filter(isWithinBudgetWindow);
+}
+
+function isWithinBudgetWindow(entry) {
+    const timestamp = Date.parse(entry.addedAt);
+    return Number.isFinite(timestamp) && Date.now() - timestamp <= BUDGET_WINDOW_MS;
 }
 
 function sumWatchedSeconds(entries) {
@@ -192,15 +201,6 @@ function sumWatchedSeconds(entries) {
 
         return total;
     }, 0);
-}
-
-function todayKey() {
-    const date = new Date();
-    return [
-        date.getFullYear(),
-        String(date.getMonth() + 1).padStart(2, "0"),
-        String(date.getDate()).padStart(2, "0"),
-    ].join("-");
 }
 
 function formatDuration(totalSeconds) {

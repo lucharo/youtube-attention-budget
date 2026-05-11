@@ -13,6 +13,8 @@ const DEFAULT_SETTINGS = {
     limitLock: null,
 };
 
+const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 const tabs = [...document.querySelectorAll(".tab")];
 const panels = {
     today: document.getElementById("todayPanel"),
@@ -39,6 +41,8 @@ const clearTodayButton = document.getElementById("clearTodayButton");
 const statsText = document.getElementById("statsText");
 const budgetHistoryLink = document.getElementById("budgetHistoryLink");
 
+let pendingLimitIncrease = null;
+
 init();
 
 async function init() {
@@ -61,28 +65,27 @@ async function init() {
 async function render() {
     const settings = await getSettings();
     const ledger = await getLedger();
-    const todayEntries = getTodayEntries(ledger);
-    const remaining = Math.max(settings.dailyLimit - todayEntries.length, 0);
-    const completedToday = todayEntries.filter((entry) => entry.completedAt);
-    const weekEntries = ledger.filter((entry) => isWithinLastDays(entry, 7));
-    const watchedTodaySeconds = sumWatchedSeconds(todayEntries);
+    const budgetWindowEntries = getBudgetWindowEntries(ledger);
+    const remaining = Math.max(settings.dailyLimit - budgetWindowEntries.length, 0);
+    const completedWindow = budgetWindowEntries.filter((entry) => entry.completedAt);
+    const weekEntries = ledger.filter((entry) => isAddedWithinLastDays(entry, 7));
+    const watchedWindowSeconds = sumWatchedSeconds(budgetWindowEntries);
     const watchedWeekSeconds = sumWatchedSeconds(weekEntries);
     const hashtags = new Set(weekEntries.flatMap((entry) => entry.hashtags || []));
 
-    const locked = isLimitLocked(settings);
-    enabledToggle.checked = locked || settings.enabled;
-    blockHomeToggle.checked = locked || settings.blockHome;
-    blockShortsToggle.checked = locked || settings.blockShorts;
+    enabledToggle.checked = settings.enabled;
+    blockHomeToggle.checked = settings.blockHome;
+    blockShortsToggle.checked = settings.blockShorts;
     dailyLimitInput.value = settings.dailyLimit;
     renderLimitLock(settings);
 
     remainingCount.textContent = String(remaining);
-    summaryText.textContent = `${todayEntries.length} of ${settings.dailyLimit} videos added today. ${completedToday.length} finished.`;
-    statsText.textContent = `${formatDuration(watchedTodaySeconds)} watched from today's budget. ${weekEntries.length} videos and ${formatDuration(watchedWeekSeconds)} watched in the last 7 days${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
+    summaryText.textContent = `${budgetWindowEntries.length} of ${settings.dailyLimit} videos used in the last 24 hours. ${completedWindow.length} finished.`;
+    statsText.textContent = `${formatDuration(watchedWindowSeconds)} watched on videos added in the last 24 hours. ${weekEntries.length} videos added in the last 7 days, ${formatDuration(watchedWeekSeconds)} watched${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
 
     todayList.innerHTML = renderEntries(
-        todayEntries.slice().reverse(),
-        "No videos in today's budget yet. Open a video and choose Add to budget when it is worth today's attention.",
+        budgetWindowEntries.slice().reverse(),
+        "No videos in the last 24 hours. Open a video and add it when you want it counted.",
     );
     historyList.innerHTML = renderEntries(
         ledger.slice().reverse(),
@@ -131,22 +134,54 @@ function formatEntryMeta(entry) {
 
 async function saveSettingsFromForm() {
     const currentSettings = await getSettings();
-    const limitLocked = isLimitLocked(currentSettings);
-    const settings = {
-        enabled: limitLocked ? currentSettings.enabled : enabledToggle.checked,
-        blockHome: limitLocked ? currentSettings.blockHome : blockHomeToggle.checked,
-        blockShorts: limitLocked
-            ? currentSettings.blockShorts
-            : blockShortsToggle.checked,
-        dailyLimit: limitLocked
-            ? currentSettings.dailyLimit
-            : sanitizeDailyLimit(dailyLimitInput.value),
-        limitLock: currentSettings.limitLock,
-    };
+    const requestedLimit = sanitizeDailyLimit(dailyLimitInput.value);
+    const limitIncreased = requestedLimit > currentSettings.dailyLimit;
 
-    await storageSet({ [STORAGE_KEYS.settings]: settings });
-    if (limitLocked) {
-        setLockMessage("Enter the PIN to unlock this daily limit before changing it.", "error");
+    if (isLimitLocked(currentSettings) && limitIncreased) {
+        pendingLimitIncrease = requestedLimit;
+        dailyLimitInput.value = currentSettings.dailyLimit;
+        renderLimitLock(currentSettings);
+        setLockMessage(
+            `Enter the PIN to raise the limit from ${currentSettings.dailyLimit} to ${requestedLimit}.`,
+            "error",
+        );
+        limitUnlockPinInput.focus();
+        return;
+    }
+
+    const response = await sendRuntimeMessage({
+        type: "save-settings",
+        updates: {
+            enabled: enabledToggle.checked,
+            blockHome: blockHomeToggle.checked,
+            blockShorts: blockShortsToggle.checked,
+            dailyLimit: requestedLimit,
+        },
+    });
+    if (!response?.ok || !response.saved) {
+        if (response?.reason === "pin-required") {
+            pendingLimitIncrease = requestedLimit;
+            dailyLimitInput.value = response.settings?.dailyLimit || currentSettings.dailyLimit;
+            renderLimitLock(normalizeSettings(response.settings));
+            setLockMessage(
+                `Enter the PIN to raise the limit from ${dailyLimitInput.value} to ${requestedLimit}.`,
+                "error",
+            );
+            limitUnlockPinInput.focus();
+            return;
+        }
+
+        setLockMessage("Settings could not be saved. Try again.", "error");
+        await render();
+        return;
+    }
+
+    const savedSettings = normalizeSettings(response.settings);
+    if (savedSettings.dailyLimit < currentSettings.dailyLimit) {
+        pendingLimitIncrease = null;
+        setLockMessage("Lower limit saved. Good call.", "success");
+    } else if (!limitIncreased && !pendingLimitIncrease) {
+        setLockMessage("", "");
     }
     await render();
 }
@@ -168,7 +203,7 @@ async function lockDailyLimit(event) {
 
     const currentSettings = await getSettings();
     if (isLimitLocked(currentSettings)) {
-        setLockMessage("The daily limit is already locked.", "error");
+        setLockMessage("Strict mode is already on.", "error");
         await render();
         return;
     }
@@ -177,14 +212,16 @@ async function lockDailyLimit(event) {
     const pinHash = await hashPin(pin, salt);
     const latestSettings = await getSettings();
     if (isLimitLocked(latestSettings)) {
-        setLockMessage("The daily limit was locked in another tab.", "error");
+        setLockMessage("Strict mode was turned on in another tab.", "error");
         await render();
         return;
     }
 
     const lockedUntil = new Date(Date.now() + durationHours * 60 * 60 * 1000);
     const settings = {
-        ...latestSettings,
+        enabled: enabledToggle.checked,
+        blockHome: blockHomeToggle.checked,
+        blockShorts: blockShortsToggle.checked,
         dailyLimit: sanitizeDailyLimit(dailyLimitInput.value),
         limitLock: {
             salt,
@@ -194,9 +231,24 @@ async function lockDailyLimit(event) {
         },
     };
 
-    await storageSet({ [STORAGE_KEYS.settings]: settings });
+    const response = await sendRuntimeMessage({
+        type: "enable-strict-mode",
+        settings,
+    });
+    if (!response?.ok || !response.saved) {
+        setLockMessage(
+            response?.reason === "already-active"
+                ? "Strict mode is already on."
+                : "Strict mode could not be turned on. Try again.",
+            "error",
+        );
+        await render();
+        return;
+    }
+
     limitLockPinInput.value = "";
-    setLockMessage(`Daily limit locked until ${formatLockDate(lockedUntil)}.`, "success");
+    pendingLimitIncrease = null;
+    setLockMessage(`Strict mode is on until ${formatLockDate(lockedUntil)}.`, "success");
     await render();
 }
 
@@ -204,47 +256,48 @@ async function unlockDailyLimit(event) {
     event.preventDefault();
 
     const settings = await getSettings();
-    if (!settings.limitLock) {
-        setLockMessage("The daily limit is not locked.", "error");
-        await render();
-        return;
-    }
-
-    const accepted = await verifyPin(limitUnlockPinInput.value.trim(), settings.limitLock);
-    if (!accepted) {
-        setLockMessage("That PIN did not unlock the daily limit.", "error");
-        return;
-    }
-
-    await storageSet({
-        [STORAGE_KEYS.settings]: {
-            ...settings,
-            limitLock: null,
-        },
-    });
-    limitUnlockPinInput.value = "";
-    setLockMessage("Daily limit unlocked.", "success");
-    await render();
-}
-
-async function clearToday() {
-    const settings = await getSettings();
-    if (isLimitLocked(settings)) {
-        setLockMessage("Unlock the daily limit before clearing today's budget.", "error");
+    const requestedLimit = pendingLimitIncrease;
+    if (!requestedLimit || requestedLimit <= settings.dailyLimit) {
+        setLockMessage("Choose a higher daily limit first.", "error");
         await render();
         return;
     }
 
     const response = await sendRuntimeMessage({
+        type: "increase-daily-limit",
+        dailyLimit: requestedLimit,
+        pin: limitUnlockPinInput.value.trim(),
+    });
+    if (!response?.ok || !response.saved) {
+        setLockMessage(
+            response?.reason === "invalid-pin"
+                ? "That PIN did not approve the increase."
+                : "Limit increase could not be saved. Try again.",
+            "error",
+        );
+        if (response?.reason !== "invalid-pin") {
+            await render();
+        }
+        return;
+    }
+
+    pendingLimitIncrease = null;
+    limitUnlockPinInput.value = "";
+    setLockMessage(`Limit increased to ${requestedLimit}.`, "success");
+    await render();
+}
+
+async function clearToday() {
+    const response = await sendRuntimeMessage({
         type: "clear-today-ledger",
-        budgetDate: todayKey(),
     });
     if (!response?.ok || response.cleared === false) {
-        setLockMessage("Unlock the daily limit before clearing today's budget.", "error");
+        setLockMessage("Could not clear the last 24 hours.", "error");
         await render();
         return;
     }
 
+    setLockMessage("Last 24 hours cleared.", "success");
     await render();
 }
 
@@ -260,10 +313,6 @@ async function getLedger() {
 
 function storageGet(keys) {
     return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
-}
-
-function storageSet(values) {
-    return new Promise((resolve) => chrome.storage.local.set(values, resolve));
 }
 
 function sendRuntimeMessage(message) {
@@ -326,25 +375,28 @@ function normalizeLimitLock(value) {
 
 function renderLimitLock(settings) {
     const locked = isLimitLocked(settings);
-    dailyLimitInput.disabled = locked;
-    enabledToggle.disabled = locked;
-    blockHomeToggle.disabled = locked;
-    blockShortsToggle.disabled = locked;
     clearTodayButton.disabled = locked;
+    clearTodayButton.title = locked
+        ? "Strict mode is on, so the 24-hour budget cannot be cleared yet."
+        : "";
     limitLockForm.hidden = locked;
-    limitUnlockForm.hidden = !locked;
+    limitUnlockForm.hidden = !(locked && pendingLimitIncrease);
 
     if (locked) {
-        limitLockStatus.textContent = `Locked until ${formatLockDate(new Date(settings.limitLock.lockedUntil))}. Extension controls and today's budget reset are locked too.`;
+        limitLockStatus.textContent = `Strict mode is on until ${formatLockDate(new Date(settings.limitLock.lockedUntil))}. Decreases save right away. Increases need the PIN.`;
         return;
+    }
+
+    if (pendingLimitIncrease) {
+        pendingLimitIncrease = null;
     }
 
     if (settings.limitLock) {
-        limitLockStatus.textContent = "Previous lock expired. Set a new PIN to lock this number again.";
+        limitLockStatus.textContent = "Strict mode expired. Turn it on again if you want a PIN before increases.";
         return;
     }
 
-    limitLockStatus.textContent = "Limit is editable. Lock it with a PIN when you want friction around changing it.";
+    limitLockStatus.textContent = "Daily limit is editable. Strict mode asks for a PIN before increases.";
 }
 
 function isLimitLocked(settings) {
@@ -374,15 +426,6 @@ async function hashPin(pin, salt) {
     return [...new Uint8Array(digest)]
         .map((byte) => byte.toString(16).padStart(2, "0"))
         .join("");
-}
-
-async function verifyPin(pin, limitLock) {
-    if (!pin || !limitLock) {
-        return false;
-    }
-
-    const pinHash = await hashPin(pin, limitLock.salt);
-    return pinHash === limitLock.pinHash;
 }
 
 function formatLockDate(date) {
@@ -416,26 +459,22 @@ function normalizeLedger(value) {
         }));
 }
 
-function getTodayEntries(ledger) {
-    return ledger.filter((entry) => entry.budgetDate === todayKey());
+function getBudgetWindowEntries(ledger) {
+    return ledger.filter(isWithinBudgetWindow);
 }
 
-function todayKey() {
-    const date = new Date();
-    return [
-        date.getFullYear(),
-        String(date.getMonth() + 1).padStart(2, "0"),
-        String(date.getDate()).padStart(2, "0"),
-    ].join("-");
-}
-
-function isWithinLastDays(entry, days) {
-    const timestamp = Date.parse(entry.lastWatchedAt || entry.completedAt || entry.addedAt);
+function isAddedWithinLastDays(entry, days) {
+    const timestamp = Date.parse(entry.addedAt);
     if (!Number.isFinite(timestamp)) {
         return false;
     }
 
     return Date.now() - timestamp <= days * 24 * 60 * 60 * 1000;
+}
+
+function isWithinBudgetWindow(entry) {
+    const timestamp = Date.parse(entry.addedAt);
+    return Number.isFinite(timestamp) && Date.now() - timestamp <= BUDGET_WINDOW_MS;
 }
 
 function sumWatchedSeconds(entries) {
