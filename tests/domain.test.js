@@ -119,6 +119,63 @@ describe("getBudgetUsage", () => {
             exhausted: false,
         });
     });
+
+    test("keeps recent watch time after its admission leaves the count window", () => {
+        expect(
+            domain.getBudgetUsage(
+                { countBudgetEnabled: true, timeBudgetEnabled: true },
+                [
+                    entry({
+                        addedAt: "2026-07-10T11:00:00.000Z",
+                        watchedSeconds: 120,
+                        lastWatchedAt: "2026-07-11T11:30:00.000Z",
+                    }),
+                ],
+                NOW,
+            ),
+        ).toMatchObject({ countUsed: 0, watchedSeconds: 120 });
+    });
+
+    test("drops watch increments only when the increments leave the window", () => {
+        expect(
+            domain.getBudgetUsage(
+                { timeBudgetEnabled: true },
+                [
+                    entry({
+                        watchEvents: [
+                            {
+                                recordedAt: "2026-07-10T11:59:59.000Z",
+                                seconds: 60,
+                            },
+                            {
+                                recordedAt: "2026-07-11T11:30:00.000Z",
+                                seconds: 30,
+                            },
+                        ],
+                    }),
+                ],
+                NOW,
+            ),
+        ).toMatchObject({ watchedSeconds: 30 });
+    });
+});
+
+describe("rolling window expiry", () => {
+    test("returns the remaining delay and clamps expired entries to zero", () => {
+        expect(
+            domain.getBudgetWindowExpiryDelay(
+                "2026-07-11T11:00:00.000Z",
+                NOW,
+            ),
+        ).toBe(23 * 60 * 60 * 1000);
+        expect(
+            domain.getBudgetWindowExpiryDelay(
+                "2026-07-10T11:00:00.000Z",
+                NOW,
+            ),
+        ).toBe(0);
+        expect(domain.getBudgetWindowExpiryDelay("invalid", NOW)).toBeNull();
+    });
 });
 
 describe("strict-mode weakening", () => {
@@ -153,5 +210,61 @@ describe("video exemptions", () => {
             { videoId: "video-1", title: "Exempt YouTube video" },
             { videoId: "video-2", title: "Music" },
         ]);
+    });
+
+    test("removing an exemption restores active entries to budget usage", () => {
+        const exemptLedger = [
+            entry({ budgetExempt: true, watchedSeconds: 120 }),
+            entry({
+                id: "expired-entry",
+                addedAt: "2026-07-10T11:59:59.000Z",
+                budgetExempt: true,
+            }),
+        ];
+
+        const restored = domain.setActiveEntriesBudgetExempt(
+            exemptLedger,
+            "video-1",
+            false,
+            NOW,
+        );
+
+        expect(restored[0].budgetExempt).toBe(false);
+        expect(restored[1].budgetExempt).toBe(true);
+        expect(
+            domain.getBudgetUsage(
+                { countBudgetEnabled: true, countLimit: 1 },
+                restored,
+                NOW,
+            ),
+        ).toMatchObject({ countUsed: 1, exhausted: true });
+    });
+
+    test("adding an exemption marks only active matching entries", () => {
+        const ledger = [
+            entry(),
+            entry({ id: "other-video", videoId: "video-2" }),
+            entry({
+                id: "expired-entry",
+                addedAt: "2026-07-10T11:59:59.000Z",
+            }),
+        ];
+
+        const exempted = domain.setActiveEntriesBudgetExempt(
+            ledger,
+            "video-1",
+            true,
+            NOW,
+        );
+
+        expect(exempted.map((item) => item.budgetExempt)).toEqual([
+            true,
+            undefined,
+            undefined,
+        ]);
+        expect(
+            domain.setActiveEntriesBudgetExempt([entry()], "video-1", "yes", NOW)[0]
+                .budgetExempt,
+        ).toBe(false);
     });
 });

@@ -155,35 +155,68 @@ globalThis.AttentionBudgetDomain = (() => {
                     typeof entry.videoId === "string" &&
                     typeof entry.addedAt === "string",
             )
-            .map((entry) => ({
-                ...entry,
-                id:
-                    typeof entry.id === "string"
-                        ? entry.id
-                        : `${entry.budgetDate || "legacy"}-${entry.videoId}`,
-                budgetDate:
-                    typeof entry.budgetDate === "string"
-                        ? entry.budgetDate
-                        : entry.addedAt.slice(0, 10),
-                mediaType: entry.mediaType === "short" ? "short" : "video",
-                title:
-                    typeof entry.title === "string"
-                        ? entry.title
-                        : "Untitled YouTube video",
-                url:
-                    typeof entry.url === "string"
-                        ? entry.url
-                        : `https://www.youtube.com/watch?v=${encodeURIComponent(entry.videoId)}`,
-                thumbnailUrl:
-                    typeof entry.thumbnailUrl === "string"
-                        ? entry.thumbnailUrl
-                        : getThumbnailUrl(entry.videoId),
-                watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
+            .map((entry) => {
+                const watchedSeconds = Number.isFinite(Number(entry.watchedSeconds))
                     ? Math.max(0, Number(entry.watchedSeconds))
-                    : 0,
-                watchTimeTracked: entry.watchTimeTracked === true,
-                hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
-            }));
+                    : 0;
+
+                return {
+                    ...entry,
+                    id:
+                        typeof entry.id === "string"
+                            ? entry.id
+                            : `${entry.budgetDate || "legacy"}-${entry.videoId}`,
+                    budgetDate:
+                        typeof entry.budgetDate === "string"
+                            ? entry.budgetDate
+                            : entry.addedAt.slice(0, 10),
+                    mediaType: entry.mediaType === "short" ? "short" : "video",
+                    title:
+                        typeof entry.title === "string"
+                            ? entry.title
+                            : "Untitled YouTube video",
+                    url:
+                        typeof entry.url === "string"
+                            ? entry.url
+                            : `https://www.youtube.com/watch?v=${encodeURIComponent(entry.videoId)}`,
+                    thumbnailUrl:
+                        typeof entry.thumbnailUrl === "string"
+                            ? entry.thumbnailUrl
+                            : getThumbnailUrl(entry.videoId),
+                    watchedSeconds,
+                    watchEvents: normalizeWatchEvents(entry),
+                    watchTimeTracked: entry.watchTimeTracked === true,
+                    hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
+                };
+            });
+    }
+
+    function normalizeWatchEvents(entry) {
+        const events = Array.isArray(entry.watchEvents)
+            ? entry.watchEvents
+                  .filter((event) => {
+                      const seconds = Number(event?.seconds);
+                      return (
+                          typeof event?.recordedAt === "string" &&
+                          Number.isFinite(Date.parse(event.recordedAt)) &&
+                          Number.isFinite(seconds) &&
+                          seconds > 0
+                      );
+                  })
+                  .map((event) => ({
+                      recordedAt: event.recordedAt,
+                      seconds: Number(event.seconds),
+                  }))
+            : [];
+        if (events.length) {
+            return events;
+        }
+
+        const watchedSeconds = getWatchedSeconds(entry);
+        const recordedAt = entry.lastWatchedAt || entry.completedAt || entry.addedAt;
+        return watchedSeconds > 0 && Number.isFinite(Date.parse(recordedAt))
+            ? [{ recordedAt, seconds: watchedSeconds }]
+            : [];
     }
 
     function isWithinBudgetWindow(entry, now = Date.now()) {
@@ -195,10 +228,41 @@ globalThis.AttentionBudgetDomain = (() => {
         );
     }
 
+    function getBudgetWindowExpiryDelay(addedAt, now = Date.now()) {
+        const timestamp = Date.parse(addedAt);
+        if (!Number.isFinite(timestamp)) {
+            return null;
+        }
+
+        return Math.max(0, timestamp + BUDGET_WINDOW_MS - now);
+    }
+
     function getBudgetWindowEntries(ledger, now = Date.now()) {
         return normalizeLedger(ledger).filter(
             (entry) =>
                 entry.budgetExempt !== true && isWithinBudgetWindow(entry, now),
+        );
+    }
+
+    function isWatchEventWithinWindow(event, now = Date.now()) {
+        const timestamp = Date.parse(event?.recordedAt);
+        return (
+            Number.isFinite(timestamp) &&
+            now >= timestamp &&
+            now - timestamp <= BUDGET_WINDOW_MS
+        );
+    }
+
+    function setActiveEntriesBudgetExempt(
+        ledger,
+        videoId,
+        budgetExempt,
+        now = Date.now(),
+    ) {
+        return normalizeLedger(ledger).map((entry) =>
+            entry.videoId === videoId && isWithinBudgetWindow(entry, now)
+                ? { ...entry, budgetExempt: budgetExempt === true }
+                : entry,
         );
     }
 
@@ -228,11 +292,19 @@ globalThis.AttentionBudgetDomain = (() => {
         );
     }
 
+    function getRollingWatchedSeconds(ledger, now = Date.now()) {
+        return normalizeLedger(ledger)
+            .filter((entry) => entry.budgetExempt !== true)
+            .flatMap((entry) => entry.watchEvents)
+            .filter((event) => isWatchEventWithinWindow(event, now))
+            .reduce((total, event) => total + event.seconds, 0);
+    }
+
     function getBudgetUsage(settingsValue, ledger, now = Date.now()) {
         const settings = normalizeSettings(settingsValue);
         const entries = getBudgetWindowEntries(ledger, now);
         const countUsed = entries.length;
-        const watchedSeconds = sumWatchedSeconds(entries);
+        const watchedSeconds = getRollingWatchedSeconds(ledger, now);
         const timeLimitSeconds = settings.timeLimitMinutes * 60;
         const countReached =
             settings.countBudgetEnabled && countUsed >= settings.countLimit;
@@ -316,19 +388,23 @@ globalThis.AttentionBudgetDomain = (() => {
         STORAGE_KEYS,
         findExemptVideo,
         formatDuration,
+        getBudgetWindowExpiryDelay,
         getBudgetUsage,
         getBudgetWindowEntries,
+        getRollingWatchedSeconds,
         getThumbnailUrl,
         getWatchedSeconds,
         isLimitLocked,
         isWeakeningSettingsChange,
         isWithinBudgetWindow,
+        isWatchEventWithinWindow,
         normalizeExemptVideos,
         normalizeLedger,
         normalizeLimitLock,
         normalizeSettings,
         sanitizeCountLimit,
         sanitizeTimeLimitMinutes,
+        setActiveEntriesBudgetExempt,
         sumWatchedSeconds,
     };
 })();

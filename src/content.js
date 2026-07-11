@@ -77,8 +77,11 @@ function installStorageWatcher() {
                 currentEntryWasRemoved ||
                 isHomePage() ||
                 isWatchLaterPage());
-        if (changes[STORAGE_KEYS.settings] || shouldHandleLedgerChange) {
-            await handleRoute({ forceMediaRefresh: currentEntryWasRemoved });
+        const settingsChanged = Boolean(changes[STORAGE_KEYS.settings]);
+        if (settingsChanged || shouldHandleLedgerChange) {
+            await handleRoute({
+                forceMediaRefresh: settingsChanged || currentEntryWasRemoved,
+            });
         }
     });
 }
@@ -218,7 +221,10 @@ async function handleMediaPage(media, settings, options = {}) {
         }
 
         removePrompt();
-        trackVideoProgress(media, existingEntry.id, { timeOverrideGranted });
+        trackVideoProgress(media, existingEntry.id, {
+            addedAt: existingEntry.addedAt,
+            timeOverrideGranted,
+        });
         getTrackedVideoElement(media)?.play().catch(() => {});
         return;
     }
@@ -275,6 +281,7 @@ async function handleMediaPage(media, settings, options = {}) {
     }
 
     trackVideoProgress(media, addResult.entryId, {
+        addedAt: addResult.addedAt,
         timeOverrideGranted: usage.timeReached,
     });
     getTrackedVideoElement(media)?.play().catch(() => {});
@@ -628,6 +635,7 @@ async function addMediaToLedger(media, authorization = {}) {
         added: Boolean(response.added),
         exempt: response.exempt === true,
         entryId: typeof response.entryId === "string" ? response.entryId : null,
+        addedAt: typeof response.addedAt === "string" ? response.addedAt : null,
         reason: typeof response.reason === "string" ? response.reason : null,
     };
 }
@@ -682,6 +690,7 @@ async function trackVideoProgress(media, entryId, options = {}) {
         let lastStartedAt = null;
         let completed = false;
         let syncTimer = null;
+        let expiryTimer = null;
         let timeGatePending = false;
         let timeOverrideGranted = options.timeOverrideGranted === true;
         let lastEntryPageUpdates = getProgressPageUpdates(media);
@@ -708,13 +717,13 @@ async function trackVideoProgress(media, entryId, options = {}) {
             lastStartedAt = now;
         };
 
-        const syncProgress = async (extraUpdates = {}, options = {}) => {
-            if (!options.force && !isTrackingCurrentMedia(media, video)) {
+        const syncProgress = async (extraUpdates = {}, syncOptions = {}) => {
+            if (!syncOptions.force && !isTrackingCurrentMedia(media, video)) {
                 return;
             }
 
             accumulate();
-            if (!options.force) {
+            if (!syncOptions.force) {
                 lastEntryPageUpdates = getProgressPageUpdates(media);
             }
 
@@ -737,7 +746,7 @@ async function trackVideoProgress(media, entryId, options = {}) {
             );
 
             if (
-                !options.force &&
+                !syncOptions.force &&
                 response?.ok &&
                 response.usage?.timeReached &&
                 !timeOverrideGranted &&
@@ -812,10 +821,33 @@ async function trackVideoProgress(media, entryId, options = {}) {
             }
         }, PROGRESS_SYNC_MS);
 
+        const expiryDelay = BudgetDomain.getBudgetWindowExpiryDelay(options.addedAt);
+        if (expiryDelay === null) {
+            console.error("Attention Budget could not schedule admission renewal.");
+        } else {
+            expiryTimer = window.setTimeout(async () => {
+                if (!isCurrentMedia(media)) {
+                    return;
+                }
+
+                pauseCurrentVideo(media);
+                await stopVideoTracking(true);
+                if (!isCurrentMedia(media)) {
+                    return;
+                }
+
+                const settings = getRuntimeSettings(await getSettings());
+                await handleMediaPage(media, settings, { forceMediaRefresh: true });
+            }, expiryDelay + 50);
+        }
+
         activeVideoTracker = {
             async detach(forceFinalSync = false) {
                 if (syncTimer) {
                     window.clearInterval(syncTimer);
+                }
+                if (expiryTimer) {
+                    window.clearTimeout(expiryTimer);
                 }
                 video.removeEventListener("play", onPlay);
                 video.removeEventListener("pause", onPause);
@@ -888,7 +920,7 @@ function showVideoPrompt({ media, usage, settings, reason }) {
                     <button type="button" class="yt-budget-close-tab">Close tab</button>
                     <button type="button" class="yt-budget-add-video">${requiresOverride ? locked ? "Approve with PIN" : "Continue over budget" : "Add to budget"}</button>
                 </div>
-                ${reason === "admission" ? '<button type="button" class="yt-budget-exempt-video">Always exempt this video</button>' : ""}
+                ${reason === "admission" ? '<div class="yt-budget-whitelist"><button type="button" class="yt-budget-exempt-video">Whitelist this video</button><span>For videos you watch often, such as music. Whitelisted videos do not use your budget.</span></div>' : ""}
             </section>
         `);
 
@@ -1066,20 +1098,26 @@ function hasYouTubeConsentScreen() {
         return true;
     }
 
-    if (
-        document.querySelector(
-            [
-                "ytd-consent-bump-v2-lightbox",
-                "ytd-consent-bump-v2-renderer",
-                "ytd-consent-bump-lightbox",
-                "ytd-consent-bump-renderer",
-            ].join(","),
-        )
-    ) {
-        return true;
-    }
+    const consentSelectors = [
+        "ytd-consent-bump-v2-lightbox",
+        "ytd-consent-bump-v2-renderer",
+        "ytd-consent-bump-lightbox",
+        "ytd-consent-bump-renderer",
+    ];
+    return consentSelectors.some((selector) => {
+        const element = document.querySelector(selector);
+        if (!element || element.hidden || element.getAttribute("aria-hidden") === "true") {
+            return false;
+        }
 
-    return false;
+        if (element.getClientRects().length > 0) {
+            return true;
+        }
+
+        return [...element.querySelectorAll("*")].some(
+            (descendant) => descendant.getClientRects().length > 0,
+        );
+    });
 }
 
 function getCurrentMedia() {

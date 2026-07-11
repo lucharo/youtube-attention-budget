@@ -11,9 +11,11 @@ const {
     getBudgetWindowEntries,
     getThumbnailUrl,
     isLimitLocked,
+    isWatchEventWithinWindow,
     isWeakeningSettingsChange,
     normalizeLedger,
     normalizeSettings,
+    setActiveEntriesBudgetExempt,
 } = globalThis.AttentionBudgetDomain;
 
 const LEDGER_LOCK_NAME = "attention-budget-storage";
@@ -83,6 +85,7 @@ async function addMediaToLedger(message) {
             added: true,
             reused: true,
             entryId: existingEntry.id,
+            addedAt: existingEntry.addedAt,
             usage: getBudgetUsage(settings, ledger),
         };
     }
@@ -134,6 +137,7 @@ async function addMediaToLedger(message) {
         added: true,
         reused: false,
         entryId: entry.id,
+        addedAt: entry.addedAt,
         usage: getBudgetUsage(settings, nextLedger),
     };
 }
@@ -159,8 +163,19 @@ async function updateEntry(message) {
         const nextEntry = { ...entry, ...entryUpdates };
         const delta = Number(watchedSecondsDelta);
         if (Number.isFinite(delta) && delta > 0) {
+            const recordedAt = Number.isFinite(Date.parse(entryUpdates.lastWatchedAt))
+                ? entryUpdates.lastWatchedAt
+                : new Date().toISOString();
             nextEntry.watchedSeconds =
                 Math.max(0, Number(entry.watchedSeconds) || 0) + delta;
+            nextEntry.watchEvents = [
+                ...(Array.isArray(entry.watchEvents)
+                    ? entry.watchEvents.filter((event) =>
+                          isWatchEventWithinWindow(event, Date.parse(recordedAt)),
+                      )
+                    : []),
+                { recordedAt, seconds: delta },
+            ].slice(-20_000);
             nextEntry.watchTimeTracked = true;
         }
         return nextEntry;
@@ -283,14 +298,7 @@ async function addExemptVideo(message) {
         exemptVideos: [...settings.exemptVideos, video],
     });
     const ledger = await getLedger();
-    await setLedger(
-        ledger.map((entry) =>
-            entry.videoId === video.videoId &&
-            globalThis.AttentionBudgetDomain.isWithinBudgetWindow(entry)
-                ? { ...entry, budgetExempt: true }
-                : entry,
-        ),
-    );
+    await setLedger(setActiveEntriesBudgetExempt(ledger, video.videoId, true));
     await setSettings(nextSettings);
     return { saved: true, settings: nextSettings };
 }
@@ -307,6 +315,10 @@ async function removeExemptVideo(message) {
             (video) => video.videoId !== message.videoId,
         ),
     });
+    const ledger = await getLedger();
+    await setLedger(
+        setActiveEntriesBudgetExempt(ledger, message.videoId, false),
+    );
     await setSettings(nextSettings);
     return { saved: true, settings: nextSettings };
 }
