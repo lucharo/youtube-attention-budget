@@ -46,21 +46,32 @@ function render() {
     statsLine.textContent = `${ledger.length} attention entries saved locally. ${BudgetDomain.formatDuration(watchedWindowSeconds)} watched on active budget entries. ${weekEntries.length} videos added in the last 7 days, ${BudgetDomain.formatDuration(watchedWeekSeconds)} watched${hashtags.size ? ` across ${hashtags.size} hashtags` : ""}.`;
 
     if (!filteredEntries.length) {
-        historyList.innerHTML = `<div class="empty">${query ? "No local budget history matches that search." : "No budget history yet. Approve a YouTube video and it will appear here."}</div>`;
+        replaceWithTrustedMarkup(
+            historyList,
+            `<div class="empty">${query ? "No local budget history matches that search." : "No budget history yet. Approve a YouTube video and it will appear here."}</div>`,
+        );
         return;
     }
 
-    historyList.innerHTML = filteredEntries
-        .map(
-            (entry) => `
+    replaceWithTrustedMarkup(
+        historyList,
+        filteredEntries
+            .map(
+                (entry) => `
                 <a class="history-card" href="${escapeAttribute(entry.url)}">
                     <img src="${escapeAttribute(entry.thumbnailUrl)}" alt="" />
                     <strong>${escapeHtml(entry.title)}</strong>
                     <span>${escapeHtml(formatEntryMeta(entry))}</span>
                 </a>
             `,
-        )
-        .join("");
+            )
+            .join(""),
+    );
+}
+
+function replaceWithTrustedMarkup(target, markup) {
+    const parsedBody = new DOMParser().parseFromString(markup, "text/html").body;
+    target.replaceChildren(...Array.from(parsedBody.childNodes));
 }
 
 function matchesQuery(entry, query) {

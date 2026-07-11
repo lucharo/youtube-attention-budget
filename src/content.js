@@ -315,7 +315,7 @@ async function renderHomeGate(settings) {
     const previousQuery = previousSearchInput?.value || "";
     const searchWasFocused = document.activeElement === previousSearchInput;
 
-    gate.innerHTML = `
+    replaceWithTrustedMarkup(gate, `
         <div class="yt-budget-home-shell">
             <a class="yt-budget-logo-link" href="https://www.youtube.com/" aria-label="YouTube">
                 ${renderYouTubeLogo()}
@@ -352,7 +352,7 @@ async function renderHomeGate(settings) {
 
             ${renderContinueList(suggestions)}
         </div>
-    `;
+    `);
 
     const searchInput = gate.querySelector('input[name="query"]');
     searchInput.value = previousQuery;
@@ -448,7 +448,7 @@ async function renderWatchLaterTools(settings) {
     const searchWasFocused = document.activeElement === previousSearchInput;
     const stats = getBudgetStats(ledger, settings);
 
-    tools.innerHTML = `
+    replaceWithTrustedMarkup(tools, `
         <div>
             <p class="yt-budget-tool-title">Watch Later</p>
             <p class="yt-budget-tool-copy">${stripHtml(renderBudgetRemaining(stats))}. Search and shuffle use the videos currently loaded on this page.</p>
@@ -457,7 +457,7 @@ async function renderWatchLaterTools(settings) {
             <input type="search" class="yt-budget-watch-later-search" placeholder="Search Watch Later" autocomplete="off" />
             <button type="button" class="yt-budget-watch-later-shuffle">Shuffle</button>
         </div>
-    `;
+    `);
 
     const input = tools.querySelector(".yt-budget-watch-later-search");
     const shuffle = tools.querySelector(".yt-budget-watch-later-shuffle");
@@ -873,7 +873,7 @@ function showVideoPrompt({ media, usage, settings, reason }) {
         const promptElement = document.createElement("div");
         pendingPrompt = promptElement;
         promptElement.className = "yt-budget-prompt-backdrop";
-        promptElement.innerHTML = `
+        replaceWithTrustedMarkup(promptElement, `
             <section class="yt-budget-prompt" role="dialog" aria-modal="true" aria-labelledby="yt-budget-prompt-title">
                 <p class="yt-budget-kicker">Attention Budget</p>
                 <h2 id="yt-budget-prompt-title">${escapeHtml(title)}</h2>
@@ -890,7 +890,7 @@ function showVideoPrompt({ media, usage, settings, reason }) {
                 </div>
                 ${reason === "admission" ? '<button type="button" class="yt-budget-exempt-video">Always exempt this video</button>' : ""}
             </section>
-        `;
+        `);
 
         let settled = false;
         const finish = (decision) => {
@@ -1378,9 +1378,14 @@ function renderBudgetRemaining(stats) {
 }
 
 function stripHtml(value) {
-    const container = document.createElement("div");
-    container.innerHTML = value;
-    return container.textContent.trim();
+    return new DOMParser()
+        .parseFromString(value, "text/html")
+        .body.textContent.trim();
+}
+
+function replaceWithTrustedMarkup(target, markup) {
+    const parsedBody = new DOMParser().parseFromString(markup, "text/html").body;
+    target.replaceChildren(...Array.from(parsedBody.childNodes));
 }
 
 function renderYouTubeLogo() {

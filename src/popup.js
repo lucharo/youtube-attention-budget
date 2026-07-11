@@ -99,13 +99,19 @@ async function render() {
     timeLimitInput.disabled = !settings.timeBudgetEnabled;
     rewatchPolicyInput.value = settings.rewatchPolicy;
 
-    windowList.innerHTML = renderEntries(
-        usage.entries.slice().reverse(),
-        "No budgeted videos in the last 24 hours.",
+    replaceWithTrustedMarkup(
+        windowList,
+        renderEntries(
+            usage.entries.slice().reverse(),
+            "No budgeted videos in the last 24 hours.",
+        ),
     );
-    historyList.innerHTML = renderEntries(
-        ledger.slice().reverse(),
-        "Your local attention history is empty.",
+    replaceWithTrustedMarkup(
+        historyList,
+        renderEntries(
+            ledger.slice().reverse(),
+            "Your local attention history is empty.",
+        ),
     );
     renderStrictMode(settings);
     renderExemptions(settings.exemptVideos);
@@ -318,20 +324,31 @@ function renderStrictMode(settings) {
 
 function renderExemptions(videos) {
     if (!videos.length) {
-        exemptionsList.innerHTML = '<p class="empty compact">No exempt videos.</p>';
+        replaceWithTrustedMarkup(
+            exemptionsList,
+            '<p class="empty compact">No exempt videos.</p>',
+        );
         return;
     }
 
-    exemptionsList.innerHTML = videos
-        .map(
-            (video) => `
+    replaceWithTrustedMarkup(
+        exemptionsList,
+        videos
+            .map(
+                (video) => `
                 <div class="exemption-row">
                     <a href="${escapeAttribute(video.url)}" target="_blank">${escapeHtml(video.title)}</a>
                     <button type="button" data-remove-exemption="${escapeAttribute(video.videoId)}" aria-label="Remove ${escapeAttribute(video.title)} from exemptions">Remove</button>
                 </div>
             `,
-        )
-        .join("");
+            )
+            .join(""),
+    );
+}
+
+function replaceWithTrustedMarkup(target, markup) {
+    const parsedBody = new DOMParser().parseFromString(markup, "text/html").body;
+    target.replaceChildren(...Array.from(parsedBody.childNodes));
 }
 
 async function removeExemption(event) {

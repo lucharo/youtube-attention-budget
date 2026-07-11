@@ -1,0 +1,35 @@
+# Chrome Web Store Listing
+
+## Name
+
+Attention Budget for YouTube
+
+## Summary
+
+Budget how many videos you admit and how long you watch, with optional strict mode and human-curated YouTube.
+
+## Description
+
+Attention Budget makes each new piece of YouTube content a conscious choice.
+
+- Set a video-count budget, watch-time budget, or both.
+- Use a rolling 24-hour window rather than a midnight reset.
+- Pause new videos before they enter the budget.
+- Exempt deliberate repeat-use videos such as music.
+- Ask an accountability partner to hold the strict-mode PIN.
+- Replace the recommendation feed with search, Watch Later, subscriptions, and history through optional Human curation.
+- Keep all settings and history local to the browser.
+
+## Permission Justification
+
+- `storage`: saves local settings, exemptions, and attention history.
+- `tabs`: closes the current YouTube tab when the user rejects a video.
+- YouTube content-script access: displays admission gates and Human curation controls.
+- `i.ytimg.com`: displays saved video thumbnails in local history.
+
+## Release Checklist
+
+- Upload `dist/attention-budget-for-youtube-0.2.0-chrome.zip`.
+- Link to `PRIVACY.md` from the store privacy field.
+- Capture screenshots of the home surface, admission gate, popup budget, and strict-mode settings.
+- Confirm private-window wording does not imply automatic incognito access.
