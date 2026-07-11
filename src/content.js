@@ -19,7 +19,10 @@ let consentRetryTimer = null;
 let lockExpiryTimer = null;
 let homeGateRenderToken = 0;
 let watchLaterRenderToken = 0;
+let homeGateRenderSignature = null;
+let watchLaterRenderSignature = null;
 let activeVideoTracker = null;
+let promptPausedMediaKey = null;
 let videoTrackerGeneration = 0;
 let videoTrackerRetryTimer = null;
 let pendingPrompt = null;
@@ -37,7 +40,7 @@ async function boot() {
 }
 
 function applyRuntimeSettings(settings) {
-    const runtimeSettings = getRuntimeSettings(settings);
+    const runtimeSettings = settings;
     document.documentElement.classList.toggle(
         "yt-budget-enabled",
         runtimeSettings.enabled,
@@ -56,34 +59,74 @@ function installStorageWatcher() {
             return;
         }
 
-        if (changes[STORAGE_KEYS.settings]) {
-            const settings = normalizeSettings(
-                changes[STORAGE_KEYS.settings].newValue,
-            );
+        const settingsChange = changes[STORAGE_KEYS.settings];
+        const currentMedia = getCurrentMedia();
+        const mediaSettingsChanged = Boolean(
+            settingsChange &&
+                currentMedia &&
+                didMediaEnforcementSettingsChange(
+                    normalizeSettings(settingsChange.oldValue),
+                    normalizeSettings(settingsChange.newValue),
+                    currentMedia,
+                ),
+        );
+        if (settingsChange) {
+            const settings = normalizeSettings(settingsChange.newValue);
             applyRuntimeSettings(settings);
         }
 
         const ledgerChange = changes[STORAGE_KEYS.ledger];
-        const currentMedia = ledgerChange ? getCurrentMedia() : null;
         const currentEntryWasRemoved =
+            ledgerChange &&
             currentMedia &&
             currentMedia.key === currentMediaKey &&
             ledgerHasBudgetWindowEntry(ledgerChange.oldValue, currentMedia.videoId) &&
             !ledgerHasBudgetWindowEntry(ledgerChange.newValue, currentMedia.videoId);
+        let promptUsageDecreased = false;
+        if (ledgerChange && pendingPrompt) {
+            const usageSettings = settingsChange
+                ? normalizeSettings(settingsChange.newValue)
+                : await getSettings();
+            const previousUsage = BudgetDomain.getBudgetUsage(
+                usageSettings,
+                ledgerChange.oldValue,
+            );
+            const nextUsage = BudgetDomain.getBudgetUsage(
+                usageSettings,
+                ledgerChange.newValue,
+            );
+            promptUsageDecreased =
+                nextUsage.countUsed < previousUsage.countUsed ||
+                nextUsage.watchedSeconds < previousUsage.watchedSeconds;
+        }
         const shouldHandleLedgerChange =
             ledgerChange &&
-            !pendingPrompt &&
-            (!currentMedia ||
+            (promptUsageDecreased ||
                 currentEntryWasRemoved ||
-                isHomePage() ||
-                isWatchLaterPage());
-        const settingsChanged = Boolean(changes[STORAGE_KEYS.settings]);
+                (!pendingPrompt &&
+                    (!currentMedia || isHomePage() || isWatchLaterPage())));
+        const settingsChanged = Boolean(settingsChange);
         if (settingsChanged || shouldHandleLedgerChange) {
             await handleRoute({
-                forceMediaRefresh: settingsChanged || currentEntryWasRemoved,
+                forceMediaRefresh: mediaSettingsChanged || currentEntryWasRemoved,
+                reuseExistingAdmission: activePrompt?.reason === "time",
             });
         }
     });
+}
+
+function didMediaEnforcementSettingsChange(previous, next, media) {
+    return (
+        previous.enabled !== next.enabled ||
+        previous.countBudgetEnabled !== next.countBudgetEnabled ||
+        previous.timeBudgetEnabled !== next.timeBudgetEnabled ||
+        previous.countLimit !== next.countLimit ||
+        previous.timeLimitMinutes !== next.timeLimitMinutes ||
+        previous.rewatchPolicy !== next.rewatchPolicy ||
+        (media.type === "short" && previous.blockShorts !== next.blockShorts) ||
+        Boolean(BudgetDomain.findExemptVideo(previous, media.videoId)) !==
+            Boolean(BudgetDomain.findExemptVideo(next, media.videoId))
+    );
 }
 
 function installRouteWatcher() {
@@ -102,9 +145,13 @@ function installRouteWatcher() {
 }
 
 async function handleRoute(options = {}) {
-    const settings = getRuntimeSettings(await getSettings());
+    const settings = await getSettings();
 
     if (!settings.enabled) {
+        const media = getCurrentMedia();
+        if (media) {
+            resumePromptPausedMedia(media);
+        }
         clearConsentRetry();
         removeHomeGate();
         removePrompt();
@@ -159,13 +206,21 @@ async function handleRoute(options = {}) {
 }
 
 async function handleMediaPage(media, settings, options = {}) {
+    if (getCurrentMedia()?.key !== media.key) {
+        return;
+    }
+
     if (media.key === currentMediaKey && !pendingPrompt && !options.forceMediaRefresh) {
         return;
     }
 
     if (media.key !== currentMediaKey) {
+        promptPausedMediaKey = null;
         removePrompt();
         await stopVideoTracking(true);
+    }
+    if (getCurrentMedia()?.key !== media.key) {
+        return;
     }
     currentMediaKey = media.key;
 
@@ -177,6 +232,10 @@ async function handleMediaPage(media, settings, options = {}) {
     if (BudgetDomain.findExemptVideo(settings, media.videoId)) {
         removePrompt();
         await stopVideoTracking(true);
+        if (!isCurrentMedia(media)) {
+            return;
+        }
+        resumePromptPausedMedia(media);
         return;
     }
 
@@ -189,10 +248,19 @@ async function handleMediaPage(media, settings, options = {}) {
     if (!budgetEnabled && !blockedShort) {
         removePrompt();
         await stopVideoTracking(true);
+        if (!isCurrentMedia(media)) {
+            return;
+        }
+        resumePromptPausedMedia(media);
         return;
     }
 
-    if (existingEntry && settings.rewatchPolicy === "once-per-window") {
+    if (
+        existingEntry &&
+        !blockedShort &&
+        (settings.rewatchPolicy === "once-per-window" ||
+            options.reuseExistingAdmission)
+    ) {
         await updateEntry(
             existingEntry.id,
             mergeEntryPageUpdates(existingEntry, getEntryPageUpdates(media)),
@@ -203,7 +271,7 @@ async function handleMediaPage(media, settings, options = {}) {
 
         let timeOverrideGranted = false;
         if (usage.timeReached) {
-            pauseCurrentVideo(media);
+            pauseForBudgetPrompt(media);
             const decision = await showVideoPrompt({
                 media,
                 usage,
@@ -214,6 +282,7 @@ async function handleMediaPage(media, settings, options = {}) {
                 return;
             }
             if (!decision.accepted) {
+                promptPausedMediaKey = null;
                 chrome.runtime.sendMessage({ type: "close-current-tab" });
                 return;
             }
@@ -221,24 +290,31 @@ async function handleMediaPage(media, settings, options = {}) {
         }
 
         removePrompt();
-        trackVideoProgress(media, existingEntry.id, {
+        await trackVideoProgress(media, existingEntry.id, {
             addedAt: existingEntry.addedAt,
             timeOverrideGranted,
         });
-        getTrackedVideoElement(media)?.play().catch(() => {});
+        if (!isCurrentMedia(media)) {
+            return;
+        }
+        resumePromptPausedMedia(media);
         return;
     }
 
     if (options.forceMediaRefresh) {
         await stopVideoTracking(true);
+        if (!isCurrentMedia(media)) {
+            return;
+        }
     }
-    pauseCurrentVideo(media);
+    pauseForBudgetPrompt(media);
 
     const decision = await showVideoPrompt({
         media,
         usage,
         settings,
         reason: "admission",
+        errorMessage: options.promptError,
     });
 
     if (decision === PROMPT_CANCELLED) {
@@ -251,13 +327,27 @@ async function handleMediaPage(media, settings, options = {}) {
 
     if (decision.exempt) {
         const exemption = await addExemptVideo(media, decision.pin);
-        if (exemption?.saved) {
-            getTrackedVideoElement(media)?.play().catch(() => {});
+        if (!isCurrentMedia(media)) {
             return;
         }
+        if (exemption?.saved) {
+            resumePromptPausedMedia(media);
+            return;
+        }
+
+        await reopenAdmissionPrompt(
+            media,
+            formatActionError(
+                "This video could not be whitelisted. Try again or close the tab.",
+                exemption?.error,
+            ),
+            (options.retryAttempt || 0) + 1,
+        );
+        return;
     }
 
     if (!decision.accepted) {
+        promptPausedMediaKey = null;
         chrome.runtime.sendMessage({ type: "close-current-tab" });
         return;
     }
@@ -271,20 +361,31 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    if (addResult === null) {
+    if (!addResult?.added) {
+        if (addResult?.exempt) {
+            resumePromptPausedMedia(media);
+            return;
+        }
+
+        await reopenAdmissionPrompt(
+            media,
+            formatActionError(
+                "The video could not be added to your budget. Try again or close the tab.",
+                addResult?.error,
+            ),
+            (options.retryAttempt || 0) + 1,
+        );
         return;
     }
 
-    if (!addResult.added) {
-        chrome.runtime.sendMessage({ type: "close-current-tab" });
-        return;
-    }
-
-    trackVideoProgress(media, addResult.entryId, {
+    await trackVideoProgress(media, addResult.entryId, {
         addedAt: addResult.addedAt,
         timeOverrideGranted: usage.timeReached,
     });
-    getTrackedVideoElement(media)?.play().catch(() => {});
+    if (!isCurrentMedia(media)) {
+        return;
+    }
+    resumePromptPausedMedia(media);
 }
 
 async function renderHomeGate(settings) {
@@ -296,7 +397,7 @@ async function renderHomeGate(settings) {
         return;
     }
 
-    const latestSettings = getRuntimeSettings(await getSettings());
+    const latestSettings = await getSettings();
     if (
         !isCurrentHomeGateRender(renderToken) ||
         !latestSettings.enabled ||
@@ -311,6 +412,18 @@ async function renderHomeGate(settings) {
     const suggestions = getContinueEntries(ledger);
 
     let gate = document.querySelector(".yt-budget-home-gate");
+    const renderSignature = JSON.stringify({
+        countSummary: stats.countSummary,
+        watchedWindow: formatDuration(stats.watchedWindowSeconds),
+        weekCount: stats.weekCount,
+        watchedWeek: formatDuration(stats.weekWatchedSeconds),
+        hashtagCount: stats.hashtagCount,
+        remaining: getBudgetRemainingText(stats),
+        suggestions: suggestions.map((entry) => [entry.id, entry.title]),
+    });
+    if (gate && renderSignature === homeGateRenderSignature) {
+        return;
+    }
     if (!gate) {
         gate = document.createElement("section");
         gate.className = "yt-budget-home-gate";
@@ -321,6 +434,8 @@ async function renderHomeGate(settings) {
     const previousSearchInput = gate.querySelector('input[name="query"]');
     const previousQuery = previousSearchInput?.value || "";
     const searchWasFocused = document.activeElement === previousSearchInput;
+    const previousSelectionStart = previousSearchInput?.selectionStart;
+    const previousSelectionEnd = previousSearchInput?.selectionEnd;
 
     replaceWithTrustedMarkup(gate, `
         <div class="yt-budget-home-shell">
@@ -365,7 +480,17 @@ async function renderHomeGate(settings) {
     searchInput.value = previousQuery;
     if (searchWasFocused) {
         searchInput.focus();
+        if (
+            Number.isInteger(previousSelectionStart) &&
+            Number.isInteger(previousSelectionEnd)
+        ) {
+            searchInput.setSelectionRange(
+                previousSelectionStart,
+                previousSelectionEnd,
+            );
+        }
     }
+    homeGateRenderSignature = renderSignature;
 
     gate.querySelector(".yt-budget-search").addEventListener("submit", (event) => {
         event.preventDefault();
@@ -430,7 +555,7 @@ async function renderWatchLaterTools(settings) {
         return;
     }
 
-    const latestSettings = getRuntimeSettings(await getSettings());
+    const latestSettings = await getSettings();
     if (
         !isCurrentWatchLaterRender(renderToken) ||
         !latestSettings.enabled ||
@@ -453,12 +578,18 @@ async function renderWatchLaterTools(settings) {
     const previousSearchInput = tools.querySelector(".yt-budget-watch-later-search");
     const previousQuery = previousSearchInput?.value || "";
     const searchWasFocused = document.activeElement === previousSearchInput;
+    const previousSelectionStart = previousSearchInput?.selectionStart;
+    const previousSelectionEnd = previousSearchInput?.selectionEnd;
     const stats = getBudgetStats(ledger, settings);
+    const renderSignature = getBudgetRemainingText(stats);
+    if (tools.childElementCount && renderSignature === watchLaterRenderSignature) {
+        return;
+    }
 
     replaceWithTrustedMarkup(tools, `
         <div>
             <p class="yt-budget-tool-title">Watch Later</p>
-            <p class="yt-budget-tool-copy">${stripHtml(renderBudgetRemaining(stats))}. Search and shuffle use the videos currently loaded on this page.</p>
+            <p class="yt-budget-tool-copy">${escapeHtml(renderSignature)}. Search and shuffle use the videos currently loaded on this page.</p>
         </div>
         <div class="yt-budget-watch-later-actions">
             <input type="search" class="yt-budget-watch-later-search" placeholder="Search Watch Later" autocomplete="off" />
@@ -471,11 +602,18 @@ async function renderWatchLaterTools(settings) {
     input.value = previousQuery;
     if (searchWasFocused) {
         input.focus();
+        if (
+            Number.isInteger(previousSelectionStart) &&
+            Number.isInteger(previousSelectionEnd)
+        ) {
+            input.setSelectionRange(previousSelectionStart, previousSelectionEnd);
+        }
     }
     input.addEventListener("input", () => filterWatchLaterRows(input.value));
     shuffle.addEventListener("click", openRandomWatchLaterVideo);
     filterWatchLaterRows(input.value);
     observeWatchLaterRows(host, input);
+    watchLaterRenderSignature = renderSignature;
 }
 
 function scheduleWatchLaterRetry(settings) {
@@ -591,6 +729,7 @@ function removeHomeGate() {
     homeGateRenderToken += 1;
     document.documentElement.classList.remove("yt-budget-home-gated");
     document.querySelector(".yt-budget-home-gate")?.remove();
+    homeGateRenderSignature = null;
 }
 
 function isCurrentHomeGateRender(renderToken) {
@@ -605,6 +744,7 @@ function removeWatchLaterTools() {
     watchLaterRowsHost = null;
     document.documentElement.classList.remove("yt-budget-watch-later-page");
     document.querySelector(".yt-budget-watch-later-tools")?.remove();
+    watchLaterRenderSignature = null;
 }
 
 function isCurrentWatchLaterRender(renderToken) {
@@ -628,7 +768,10 @@ async function addMediaToLedger(media, authorization = {}) {
         pin: authorization.pin || "",
     });
     if (!response?.ok) {
-        return null;
+        return {
+            added: false,
+            error: response?.error || "The background service did not respond.",
+        };
     }
 
     return {
@@ -661,6 +804,30 @@ async function addExemptVideo(media, pin = "") {
     });
 }
 
+async function reopenAdmissionPrompt(media, promptError, retryAttempt) {
+    if (!isCurrentMedia(media)) {
+        return;
+    }
+    if (retryAttempt > 3) {
+        chrome.runtime.sendMessage({ type: "close-current-tab" });
+        return;
+    }
+
+    const settings = await getSettings();
+    if (!isCurrentMedia(media)) {
+        return;
+    }
+    await handleMediaPage(media, settings, {
+        forceMediaRefresh: true,
+        promptError,
+        retryAttempt,
+    });
+}
+
+function formatActionError(message, error) {
+    return error ? `${message} ${error}` : message;
+}
+
 async function trackVideoProgress(media, entryId, options = {}) {
     if (!entryId) {
         return;
@@ -687,44 +854,74 @@ async function trackVideoProgress(media, entryId, options = {}) {
         }
 
         let pendingWatchedSeconds = 0;
-        let lastStartedAt = null;
+        let lastMediaTime = Number.isFinite(video.currentTime)
+            ? video.currentTime
+            : null;
+        let lastPlaybackRate = Math.max(Number(video.playbackRate) || 1, 0.1);
+        let lastAccumulateAt = performance.now();
+        let mediaClockRunning =
+            !video.paused && !video.ended && video.readyState >= 3;
         let completed = false;
+        let completionPending = false;
+        let completionRetryTimer = null;
+        let completionRetryCount = 0;
+        let detached = false;
         let syncTimer = null;
         let expiryTimer = null;
         let timeGatePending = false;
         let timeOverrideGranted = options.timeOverrideGranted === true;
         let lastEntryPageUpdates = getProgressPageUpdates(media);
-
-        lastStartedAt = video.paused ? null : Date.now();
+        let lastDurationSeconds = Number.isFinite(video.duration)
+            ? Math.round(video.duration)
+            : null;
 
         if (!isTrackingCurrentMedia(media, video)) {
             return;
         }
 
-        const accumulate = () => {
-            if (!lastStartedAt) {
-                if (!video.paused && !video.ended) {
-                    lastStartedAt = Date.now();
-                }
+        const accumulate = (allowStopped = false) => {
+            const now = performance.now();
+            const wallDeltaSeconds = Math.max(0, (now - lastAccumulateAt) / 1000);
+            lastAccumulateAt = now;
+            const currentMediaTime = Number(video.currentTime);
+            if (!Number.isFinite(currentMediaTime)) {
                 return;
             }
 
-            const now = Date.now();
-            const elapsed = (now - lastStartedAt) / 1000;
-            if (elapsed > 0 && elapsed < 60) {
-                pendingWatchedSeconds += elapsed;
+            if (lastMediaTime === null) {
+                lastMediaTime = currentMediaTime;
+                return;
             }
-            lastStartedAt = now;
+
+            if (
+                mediaClockRunning &&
+                !video.seeking &&
+                (allowStopped || (!video.paused && !video.ended))
+            ) {
+                const mediaDelta = currentMediaTime - lastMediaTime;
+                const maximumExpectedDelta = Math.max(
+                    2,
+                    wallDeltaSeconds * lastPlaybackRate * 2 + 1,
+                );
+                if (mediaDelta > 0 && mediaDelta <= maximumExpectedDelta) {
+                    pendingWatchedSeconds += mediaDelta / lastPlaybackRate;
+                }
+            }
+            lastMediaTime = currentMediaTime;
         };
 
         const syncProgress = async (extraUpdates = {}, syncOptions = {}) => {
-            if (!syncOptions.force && !isTrackingCurrentMedia(media, video)) {
+            const trackingCurrentMedia = isTrackingCurrentMedia(media, video);
+            if (!syncOptions.force && !trackingCurrentMedia) {
                 return;
             }
 
-            accumulate();
-            if (!syncOptions.force) {
+            if (trackingCurrentMedia) {
+                accumulate();
                 lastEntryPageUpdates = getProgressPageUpdates(media);
+                lastDurationSeconds = Number.isFinite(video.duration)
+                    ? Math.round(video.duration)
+                    : lastDurationSeconds;
             }
 
             const watchedSecondsDelta = Math.floor(pendingWatchedSeconds);
@@ -736,32 +933,60 @@ async function trackVideoProgress(media, entryId, options = {}) {
                 entryId,
                 {
                     ...lastEntryPageUpdates,
-                    durationSeconds: Number.isFinite(video.duration)
-                        ? Math.round(video.duration)
-                        : null,
+                    durationSeconds: lastDurationSeconds,
                     watchedSecondsDelta,
                     lastWatchedAt: new Date().toISOString(),
                     ...extraUpdates,
                 },
             );
 
+            if (!response?.ok || !response.updated) {
+                pendingWatchedSeconds += watchedSecondsDelta;
+                if (
+                    response?.reason === "entry-not-found" &&
+                    !detached &&
+                    isTrackingCurrentMedia(media, video)
+                ) {
+                    window.setTimeout(
+                        () => handleRoute({ forceMediaRefresh: true }),
+                        0,
+                    );
+                }
+                return response;
+            }
+
             if (
                 !syncOptions.force &&
+                !detached &&
+                trackerGeneration === videoTrackerGeneration &&
+                isTrackingCurrentMedia(media, video) &&
                 response?.ok &&
                 response.usage?.timeReached &&
                 !timeOverrideGranted &&
                 !timeGatePending
             ) {
                 timeGatePending = true;
-                video.pause();
+                pauseForBudgetPrompt(media);
                 const settings = await getSettings();
+                if (
+                    detached ||
+                    trackerGeneration !== videoTrackerGeneration ||
+                    !isTrackingCurrentMedia(media, video)
+                ) {
+                    return response;
+                }
                 const decision = await showVideoPrompt({
                     media,
                     usage: response.usage,
                     settings,
                     reason: "time",
                 });
-                if (decision === PROMPT_CANCELLED) {
+                if (
+                    decision === PROMPT_CANCELLED ||
+                    detached ||
+                    trackerGeneration !== videoTrackerGeneration ||
+                    !isTrackingCurrentMedia(media, video)
+                ) {
                     timeGatePending = false;
                     return response;
                 }
@@ -769,39 +994,90 @@ async function trackVideoProgress(media, entryId, options = {}) {
                 if (decision.accepted) {
                     timeOverrideGranted = true;
                     timeGatePending = false;
-                    await video.play().catch(() => {});
+                    resumePromptPausedMedia(media);
                     return response;
                 }
 
                 chrome.runtime.sendMessage({ type: "close-current-tab" });
+                timeGatePending = false;
             }
 
             return response;
         };
 
         const markComplete = async () => {
-            if (completed) {
+            if (
+                detached ||
+                trackerGeneration !== videoTrackerGeneration ||
+                completed ||
+                completionPending ||
+                completionRetryTimer
+            ) {
                 return;
             }
 
-            completed = true;
-            await syncProgress({
+            completionPending = true;
+            const response = await syncProgress({
                 completedAt: new Date().toISOString(),
             });
+            completed = Boolean(
+                response?.ok &&
+                    (response.updated || response.reason === "entry-not-found"),
+            );
+            completionPending = false;
+            if (
+                !detached &&
+                trackerGeneration === videoTrackerGeneration &&
+                !completed &&
+                isTrackingCurrentMedia(media, video) &&
+                completionRetryCount < 3
+            ) {
+                const retryDelay = 1000 * 2 ** completionRetryCount;
+                completionRetryCount += 1;
+                completionRetryTimer = window.setTimeout(() => {
+                    completionRetryTimer = null;
+                    if (!detached) {
+                        markComplete();
+                    }
+                }, retryDelay);
+            }
         };
 
         const onPlay = () => {
-            lastStartedAt = Date.now();
+            lastMediaTime = Number(video.currentTime) || 0;
+        };
+        const onPlaying = () => {
+            lastMediaTime = Number(video.currentTime) || 0;
+            mediaClockRunning = true;
         };
         const onPause = () => {
+            accumulate(true);
+            mediaClockRunning = false;
             syncProgress();
-            lastStartedAt = null;
         };
         const onEnded = () => {
+            accumulate(true);
+            mediaClockRunning = false;
             markComplete();
-            lastStartedAt = null;
+        };
+        const onWaiting = () => {
+            accumulate(true);
+            mediaClockRunning = false;
+        };
+        const onSeeking = () => {
+            mediaClockRunning = false;
+            lastMediaTime = null;
+        };
+        const onSeeked = () => {
+            lastMediaTime = Number(video.currentTime) || 0;
+            mediaClockRunning = !video.paused && !video.ended && video.readyState >= 3;
+        };
+        const onRateChange = () => {
+            accumulate(true);
+            lastPlaybackRate = Math.max(Number(video.playbackRate) || 1, 0.1);
         };
         const onTimeUpdate = () => {
+            accumulate();
             if (
                 Number.isFinite(video.duration) &&
                 video.duration > 0 &&
@@ -812,8 +1088,13 @@ async function trackVideoProgress(media, entryId, options = {}) {
         };
 
         video.addEventListener("play", onPlay);
+        video.addEventListener("playing", onPlaying);
         video.addEventListener("pause", onPause);
         video.addEventListener("ended", onEnded);
+        video.addEventListener("waiting", onWaiting);
+        video.addEventListener("seeking", onSeeking);
+        video.addEventListener("seeked", onSeeked);
+        video.addEventListener("ratechange", onRateChange);
         video.addEventListener("timeupdate", onTimeUpdate);
         syncTimer = window.setInterval(() => {
             if (!video.paused && !video.ended) {
@@ -830,28 +1111,41 @@ async function trackVideoProgress(media, entryId, options = {}) {
                     return;
                 }
 
-                pauseCurrentVideo(media);
+                pauseForBudgetPrompt(media);
                 await stopVideoTracking(true);
                 if (!isCurrentMedia(media)) {
                     return;
                 }
 
-                const settings = getRuntimeSettings(await getSettings());
+                const settings = await getSettings();
+                if (!isCurrentMedia(media)) {
+                    return;
+                }
                 await handleMediaPage(media, settings, { forceMediaRefresh: true });
             }, expiryDelay + 50);
         }
 
         activeVideoTracker = {
             async detach(forceFinalSync = false) {
+                detached = true;
                 if (syncTimer) {
                     window.clearInterval(syncTimer);
                 }
                 if (expiryTimer) {
                     window.clearTimeout(expiryTimer);
                 }
+                if (completionRetryTimer) {
+                    window.clearTimeout(completionRetryTimer);
+                    completionRetryTimer = null;
+                }
                 video.removeEventListener("play", onPlay);
+                video.removeEventListener("playing", onPlaying);
                 video.removeEventListener("pause", onPause);
                 video.removeEventListener("ended", onEnded);
+                video.removeEventListener("waiting", onWaiting);
+                video.removeEventListener("seeking", onSeeking);
+                video.removeEventListener("seeked", onSeeked);
+                video.removeEventListener("ratechange", onRateChange);
                 video.removeEventListener("timeupdate", onTimeUpdate);
                 if (forceFinalSync || (!video.paused && !video.ended)) {
                     await syncProgress({}, { force: forceFinalSync });
@@ -860,7 +1154,7 @@ async function trackVideoProgress(media, entryId, options = {}) {
         };
     };
 
-    attach();
+    await attach();
 }
 
 async function stopVideoTracking(forceFinalSync = false) {
@@ -879,7 +1173,7 @@ async function stopVideoTracking(forceFinalSync = false) {
     await tracker.detach(forceFinalSync);
 }
 
-function showVideoPrompt({ media, usage, settings, reason }) {
+function showVideoPrompt({ media, usage, settings, reason, errorMessage = "" }) {
     return new Promise((resolve) => {
         removePrompt();
 
@@ -911,6 +1205,7 @@ function showVideoPrompt({ media, usage, settings, reason }) {
                 <h2 id="yt-budget-prompt-title">${escapeHtml(title)}</h2>
                 <p class="yt-budget-video-title">${escapeHtml(getVideoTitle())}</p>
                 <p class="yt-budget-meter">${escapeHtml(meter)}</p>
+                <p class="yt-budget-action-message" aria-live="polite">${escapeHtml(errorMessage)}</p>
                 <div class="yt-budget-pin-group" ${requiresPin ? "" : "hidden"}>
                     <label for="yt-budget-accountability-pin">Accountability PIN</label>
                     <input id="yt-budget-accountability-pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter PIN" />
@@ -949,6 +1244,7 @@ function showVideoPrompt({ media, usage, settings, reason }) {
 
         activePrompt = {
             element: promptElement,
+            reason,
             cancel: () => finish(PROMPT_CANCELLED),
         };
 
@@ -1068,8 +1364,21 @@ function removePrompt() {
     pendingPrompt = null;
 }
 
-function pauseCurrentVideo(media) {
-    getTrackedVideoElement(media)?.pause();
+function pauseForBudgetPrompt(media) {
+    const video = getTrackedVideoElement(media);
+    if (video && !video.paused) {
+        promptPausedMediaKey = media.key;
+    }
+    video?.pause();
+}
+
+function resumePromptPausedMedia(media) {
+    if (promptPausedMediaKey !== media.key) {
+        return;
+    }
+
+    promptPausedMediaKey = null;
+    getTrackedVideoElement(media)?.play().catch(() => {});
 }
 
 function isHomePage() {
@@ -1233,15 +1542,20 @@ function storageGet(keys) {
 }
 
 function sendRuntimeMessage(message) {
-    return new Promise((resolve) => chrome.runtime.sendMessage(message, resolve));
+    return new Promise((resolve) => {
+        chrome.runtime.sendMessage(message, (response) => {
+            const error = chrome.runtime.lastError;
+            resolve(
+                error
+                    ? { ok: false, error: error.message }
+                    : response || { ok: false, error: "No background response." },
+            );
+        });
+    });
 }
 
 function normalizeSettings(value) {
     return BudgetDomain.normalizeSettings(value);
-}
-
-function getRuntimeSettings(settings) {
-    return settings;
 }
 
 function isLimitLocked(settings) {
@@ -1325,7 +1639,7 @@ function getBudgetWindowEntries(ledger) {
 }
 
 function findBudgetWindowEntry(ledger, videoId) {
-    return ledger.find(
+    return ledger.findLast(
         (entry) => entry.videoId === videoId && isWithinBudgetWindow(entry),
     );
 }
@@ -1388,37 +1702,42 @@ function sumWatchedSeconds(entries) {
     return BudgetDomain.sumWatchedSeconds(entries);
 }
 
-function todayKey() {
-    const date = new Date();
-    return [
-        date.getFullYear(),
-        String(date.getMonth() + 1).padStart(2, "0"),
-        String(date.getDate()).padStart(2, "0"),
-    ].join("-");
-}
-
 function formatDuration(totalSeconds) {
     return BudgetDomain.formatDuration(totalSeconds);
 }
 
 function renderBudgetRemaining(stats) {
-    if (stats.countBudgetEnabled && stats.timeBudgetEnabled) {
-        return `<strong>${stats.countRemaining}</strong><span>${stats.countRemaining === 1 ? "video" : "videos"} and ${formatDuration(stats.timeRemainingSeconds)} left in this 24-hour window</span>`;
-    }
-    if (stats.countBudgetEnabled) {
-        return `<strong>${stats.countRemaining}</strong><span>${stats.countRemaining === 1 ? "video" : "videos"} left in this 24-hour window</span>`;
-    }
-    if (stats.timeBudgetEnabled) {
-        return `<strong>${formatDuration(stats.timeRemainingSeconds)}</strong><span>left in this 24-hour window</span>`;
-    }
-
-    return "Budgets are off";
+    const parts = getBudgetRemainingParts(stats);
+    return parts.primary
+        ? `<strong>${escapeHtml(parts.primary)}</strong><span>${escapeHtml(parts.secondary)}</span>`
+        : escapeHtml(parts.secondary);
 }
 
-function stripHtml(value) {
-    return new DOMParser()
-        .parseFromString(value, "text/html")
-        .body.textContent.trim();
+function getBudgetRemainingText(stats) {
+    const parts = getBudgetRemainingParts(stats);
+    return parts.primary ? `${parts.primary} ${parts.secondary}` : parts.secondary;
+}
+
+function getBudgetRemainingParts(stats) {
+    if (stats.countBudgetEnabled && stats.timeBudgetEnabled) {
+        return {
+            primary: String(stats.countRemaining),
+            secondary: `${stats.countRemaining === 1 ? "video" : "videos"} and ${formatDuration(stats.timeRemainingSeconds)} left in this 24-hour window`,
+        };
+    }
+    if (stats.countBudgetEnabled) {
+        return {
+            primary: String(stats.countRemaining),
+            secondary: `${stats.countRemaining === 1 ? "video" : "videos"} left in this 24-hour window`,
+        };
+    }
+    if (stats.timeBudgetEnabled) {
+        return {
+            primary: formatDuration(stats.timeRemainingSeconds),
+            secondary: "left in this 24-hour window",
+        };
+    }
+    return { primary: "", secondary: "Budgets are off" };
 }
 
 function replaceWithTrustedMarkup(target, markup) {

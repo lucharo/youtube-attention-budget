@@ -9,6 +9,7 @@ const statsLine = document.getElementById("statsLine");
 const historyList = document.getElementById("historyList");
 
 let ledger = [];
+let settings = BudgetDomain.normalizeSettings();
 let filteredEntries = [];
 
 init();
@@ -17,15 +18,22 @@ async function init() {
     historySearch.addEventListener("input", render);
     shuffleHistory.addEventListener("click", openRandomEntry);
     chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName !== "local" || !changes[STORAGE_KEYS.ledger]) {
+        if (areaName !== "local") {
             return;
         }
 
-        ledger = normalizeLedger(changes[STORAGE_KEYS.ledger].newValue);
+        if (changes[STORAGE_KEYS.ledger]) {
+            ledger = normalizeLedger(changes[STORAGE_KEYS.ledger].newValue);
+        }
+        if (changes[STORAGE_KEYS.settings]) {
+            settings = BudgetDomain.normalizeSettings(
+                changes[STORAGE_KEYS.settings].newValue,
+            );
+        }
         render();
     });
 
-    ledger = await getLedger();
+    [ledger, settings] = await Promise.all([getLedger(), getSettings()]);
     render();
 }
 
@@ -37,8 +45,10 @@ function render() {
         .reverse();
 
     const weekEntries = ledger.filter((entry) => isAddedWithinLastDays(entry, 7));
-    const watchedWindowSeconds = BudgetDomain.sumWatchedSeconds(
-        BudgetDomain.getBudgetWindowEntries(ledger),
+    const watchedWindowSeconds = BudgetDomain.getRollingWatchedSeconds(
+        ledger,
+        Date.now(),
+        settings,
     );
     const watchedWeekSeconds = BudgetDomain.sumWatchedSeconds(weekEntries);
     const hashtags = new Set(weekEntries.flatMap((entry) => entry.hashtags || []));
@@ -102,7 +112,7 @@ function openRandomEntry() {
 
 function formatEntryMeta(entry) {
     const status = entry.budgetExempt
-        ? "Exempt"
+        ? "Whitelisted"
         : entry.completedAt
           ? "Finished"
           : "Budgeted";
@@ -123,6 +133,11 @@ function formatEntryMeta(entry) {
 async function getLedger() {
     const data = await storageGet(STORAGE_KEYS.ledger);
     return normalizeLedger(data[STORAGE_KEYS.ledger]);
+}
+
+async function getSettings() {
+    const data = await storageGet(STORAGE_KEYS.settings);
+    return BudgetDomain.normalizeSettings(data[STORAGE_KEYS.settings]);
 }
 
 function storageGet(keys) {

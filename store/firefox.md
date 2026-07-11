@@ -6,19 +6,19 @@ Attention Budget for YouTube
 
 ## Summary
 
-Budget content choices and watched time with local history, strict mode, exemptions, and optional Human curation.
+Budget content choices and watched time with local history, strict mode, whitelisted videos, and optional Human curation.
 
 ## Description
 
 Attention Budget makes each new piece of YouTube content a conscious choice. Configure a rolling video-count budget, watch-time budget, or both. Strict mode lets an accountability partner retain the PIN needed to exceed limits or weaken protection.
 
-Human curation optionally replaces the recommendation feed with deliberate paths: search, Watch Later, subscriptions, YouTube History, and local Budget History.
+Minimal YouTube / Human curation mode optionally replaces the recommendation feed with deliberate paths: search, Watch Later, subscriptions, YouTube History, and local Budget History.
 
 All settings and history remain in Firefox extension storage.
 
 ## Permission Justification
 
-- `storage`: saves local settings, exemptions, and attention history.
+- `storage`: saves local settings, whitelisted videos, and attention history.
 - `tabs`: closes the current YouTube tab when the user rejects a video.
 - YouTube content-script access: displays admission gates and Human curation controls.
 - `i.ytimg.com`: displays saved video thumbnails in local history.

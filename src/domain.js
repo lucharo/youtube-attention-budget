@@ -140,7 +140,7 @@ globalThis.AttentionBudgetDomain = (() => {
             });
         });
 
-        return [...videos.values()].slice(-500);
+        return [...videos.values()];
     }
 
     function normalizeLedger(value) {
@@ -192,31 +192,24 @@ globalThis.AttentionBudgetDomain = (() => {
     }
 
     function normalizeWatchEvents(entry) {
-        const events = Array.isArray(entry.watchEvents)
-            ? entry.watchEvents
-                  .filter((event) => {
-                      const seconds = Number(event?.seconds);
-                      return (
-                          typeof event?.recordedAt === "string" &&
-                          Number.isFinite(Date.parse(event.recordedAt)) &&
-                          Number.isFinite(seconds) &&
-                          seconds > 0
-                      );
-                  })
-                  .map((event) => ({
-                      recordedAt: event.recordedAt,
-                      seconds: Number(event.seconds),
-                  }))
-            : [];
-        if (events.length) {
-            return events;
+        if (Array.isArray(entry.watchEvents)) {
+            return entry.watchEvents
+                .filter((event) => {
+                    const seconds = Number(event?.seconds);
+                    return (
+                        typeof event?.recordedAt === "string" &&
+                        Number.isFinite(Date.parse(event.recordedAt)) &&
+                        Number.isFinite(seconds) &&
+                        seconds > 0
+                    );
+                })
+                .map((event) => ({
+                    recordedAt: event.recordedAt,
+                    seconds: Number(event.seconds),
+                }));
         }
 
-        const watchedSeconds = getWatchedSeconds(entry);
-        const recordedAt = entry.lastWatchedAt || entry.completedAt || entry.addedAt;
-        return watchedSeconds > 0 && Number.isFinite(Date.parse(recordedAt))
-            ? [{ recordedAt, seconds: watchedSeconds }]
-            : [];
+        return [];
     }
 
     function isWithinBudgetWindow(entry, now = Date.now()) {
@@ -253,6 +246,12 @@ globalThis.AttentionBudgetDomain = (() => {
         );
     }
 
+    function clearActiveBudgetWindow(ledger, now = Date.now()) {
+        return normalizeLedger(ledger)
+            .filter((entry) => !isWithinBudgetWindow(entry, now))
+            .map((entry) => ({ ...entry, watchEvents: [] }));
+    }
+
     function setActiveEntriesBudgetExempt(
         ledger,
         videoId,
@@ -260,7 +259,11 @@ globalThis.AttentionBudgetDomain = (() => {
         now = Date.now(),
     ) {
         return normalizeLedger(ledger).map((entry) =>
-            entry.videoId === videoId && isWithinBudgetWindow(entry, now)
+            entry.videoId === videoId &&
+            (isWithinBudgetWindow(entry, now) ||
+                entry.watchEvents.some((event) =>
+                    isWatchEventWithinWindow(event, now),
+                ))
                 ? { ...entry, budgetExempt: budgetExempt === true }
                 : entry,
         );
@@ -292,19 +295,69 @@ globalThis.AttentionBudgetDomain = (() => {
         );
     }
 
-    function getRollingWatchedSeconds(ledger, now = Date.now()) {
+    function getRollingWatchedSeconds(
+        ledger,
+        now = Date.now(),
+        settingsValue = null,
+    ) {
+        const whitelistedVideoIds = new Set(
+            settingsValue
+                ? normalizeSettings(settingsValue).exemptVideos.map(
+                      (video) => video.videoId,
+                  )
+                : [],
+        );
         return normalizeLedger(ledger)
-            .filter((entry) => entry.budgetExempt !== true)
+            .filter(
+                (entry) =>
+                    entry.budgetExempt !== true &&
+                    !whitelistedVideoIds.has(entry.videoId),
+            )
             .flatMap((entry) => entry.watchEvents)
             .filter((event) => isWatchEventWithinWindow(event, now))
             .reduce((total, event) => total + event.seconds, 0);
+    }
+
+    function appendWatchEvent(events, recordedAt, seconds, now = Date.now()) {
+        const timestamp = Date.parse(recordedAt);
+        const amount = Number(seconds);
+        if (!Number.isFinite(timestamp) || !Number.isFinite(amount) || amount <= 0) {
+            return normalizeWatchEvents({ watchEvents: events });
+        }
+
+        const recent = normalizeWatchEvents({ watchEvents: events }).filter((event) =>
+            isWatchEventWithinWindow(event, now),
+        );
+        const previous = recent.at(-1);
+        if (
+            previous &&
+            Math.floor(timestamp / 60_000) ===
+                Math.floor(Date.parse(previous.recordedAt) / 60_000)
+        ) {
+            recent[recent.length - 1] = {
+                recordedAt,
+                seconds: previous.seconds + amount,
+            };
+            return recent;
+        }
+
+        return [...recent, { recordedAt, seconds: amount }];
+    }
+
+    function pruneLedgerWatchEvents(ledger, now = Date.now()) {
+        return normalizeLedger(ledger).map((entry) => ({
+            ...entry,
+            watchEvents: entry.watchEvents.filter((event) =>
+                isWatchEventWithinWindow(event, now),
+            ),
+        }));
     }
 
     function getBudgetUsage(settingsValue, ledger, now = Date.now()) {
         const settings = normalizeSettings(settingsValue);
         const entries = getBudgetWindowEntries(ledger, now);
         const countUsed = entries.length;
-        const watchedSeconds = getRollingWatchedSeconds(ledger, now);
+        const watchedSeconds = getRollingWatchedSeconds(ledger, now, settings);
         const timeLimitSeconds = settings.timeLimitMinutes * 60;
         const countReached =
             settings.countBudgetEnabled && countUsed >= settings.countLimit;
@@ -386,6 +439,8 @@ globalThis.AttentionBudgetDomain = (() => {
         BUDGET_WINDOW_MS,
         DEFAULT_SETTINGS,
         STORAGE_KEYS,
+        appendWatchEvent,
+        clearActiveBudgetWindow,
         findExemptVideo,
         formatDuration,
         getBudgetWindowExpiryDelay,
@@ -402,6 +457,7 @@ globalThis.AttentionBudgetDomain = (() => {
         normalizeLedger,
         normalizeLimitLock,
         normalizeSettings,
+        pruneLedgerWatchEvents,
         sanitizeCountLimit,
         sanitizeTimeLimitMinutes,
         setActiveEntriesBudgetExempt,

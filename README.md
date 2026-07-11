@@ -8,16 +8,18 @@ A Chrome and Firefox extension for budgeting attention one piece of content at a
 - pauses each new video before it enters the budget;
 - pauses active playback when the time budget is exhausted;
 - supports optional PIN-protected strict mode for accountability;
-- exempts deliberate repeat-use videos from both budgets;
+- lets you whitelist repeat-use videos, such as music, from both budgets;
 - tracks local attention history and approximate watched time;
-- optionally replaces algorithmic discovery with search, Watch Later, subscriptions, and history;
+- optionally enables Minimal YouTube / Human curation mode, replacing algorithmic discovery with search, Watch Later, subscriptions, and history;
 - keeps Shorts blocking as a separate setting.
 
 The default is 10 videos with watch-time budgeting off.
 
+When upgrading from versions that did not timestamp watch increments, historical totals remain visible but are not charged to the new rolling time budget because their exact watch times cannot be verified.
+
 ## Development
 
-Requirements: [Bun](https://bun.sh/) and a Chromium- or Firefox-based browser.
+Requirements: [Bun](https://bun.sh/), the `zip` CLI, and a Chromium- or Firefox-based browser.
 
 ```bash
 bun test

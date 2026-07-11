@@ -23,7 +23,7 @@
     ],
     "web_accessible_resources": [
         {
-            "resources": ["src/history.html", "src/history.css", "src/history.js", "src/domain.js"],
+            "resources": ["src/history.html"],
             "matches": ["https://*.youtube.com/*"]
         }
     ],

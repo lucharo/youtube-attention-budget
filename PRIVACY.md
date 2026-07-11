@@ -6,7 +6,7 @@ Attention Budget for YouTube stores settings and attention history locally in th
 
 - enabled budgets and limits;
 - strict-mode PIN hash, salt, and expiry;
-- explicitly exempt video identifiers and titles;
+- explicitly whitelisted video identifiers and titles;
 - admitted video identifiers, titles, thumbnails, timestamps, and approximate watched seconds.
 
 ## Data Handling

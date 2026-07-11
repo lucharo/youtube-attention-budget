@@ -9,6 +9,7 @@
     --yt-budget-blue: #065fd4;
     --yt-budget-chip: rgba(0, 0, 0, 0.05);
     --yt-budget-scrim: rgba(0, 0, 0, 0.62);
+    --yt-budget-danger: #b00020;
 }
 
 :root.yt-budget-home-gated ytd-browse[page-subtype="home"],
@@ -376,6 +377,17 @@
     font-weight: 400;
 }
 
+.yt-budget-action-message {
+    margin: 0;
+    color: var(--yt-budget-danger);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.yt-budget-action-message:empty {
+    display: none;
+}
+
 .yt-budget-exempt-video {
     justify-self: start;
     padding: 0;
@@ -386,6 +398,18 @@
     font-size: 13px;
     font-weight: 500;
     text-decoration: underline;
+}
+
+.yt-budget-whitelist {
+    display: grid;
+    gap: 4px;
+    justify-items: start;
+}
+
+.yt-budget-whitelist span {
+    color: var(--yt-budget-muted);
+    font-size: 12px;
+    line-height: 1.35;
 }
 
 .yt-budget-watch-later-tools {
@@ -444,6 +468,7 @@
         --yt-budget-hover: rgba(255, 255, 255, 0.14);
         --yt-budget-blue: #3ea6ff;
         --yt-budget-chip: rgba(255, 255, 255, 0.1);
+        --yt-budget-danger: #ff8a9a;
     }
 }
 

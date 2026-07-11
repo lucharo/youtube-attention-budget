@@ -12,6 +12,7 @@
             <h1>Attention Budget</h1>
         </header>
 
+        <h2 class="section-title">24-hour budget</h2>
         <section class="metrics" aria-live="polite">
             <div>
                 <strong id="countRemaining">-</strong>
@@ -24,72 +25,64 @@
         </section>
         <p id="summaryText" class="summary-text">Loading attention budget...</p>
 
-        <nav class="tabs" aria-label="Popup sections">
-            <button type="button" class="tab active" data-tab="window">24 hours</button>
-            <button type="button" class="tab" data-tab="history">History</button>
-            <button type="button" class="tab" data-tab="settings">Settings</button>
-            <button type="button" class="tab" data-tab="about">About</button>
-        </nav>
+        <section id="settingsPanel" class="settings-panel" aria-labelledby="settingsTitle">
+            <div class="section-heading">
+                <h2 id="settingsTitle">Settings</h2>
+                <p>Set the boundaries you want YouTube to respect.</p>
+            </div>
 
-        <main>
-            <section id="windowPanel" class="panel active">
-                <div id="windowList" class="video-list"></div>
-                <div class="link-row">
-                    <a id="budgetHistoryLink" href="./history.html" target="_blank">Budget History</a>
-                    <a href="https://www.youtube.com/feed/history" target="_blank">YouTube History</a>
-                </div>
-            </section>
+            <label class="toggle-row">
+                <span>Extension enabled</span>
+                <input id="enabledToggle" type="checkbox" />
+            </label>
+            <div class="toggle-row">
+                <span class="label-with-help">
+                    <label for="humanCurationToggle">Minimal YouTube / Human curation</label>
+                    <button type="button" class="info-button" aria-label="What is Human curation?" aria-describedby="humanCurationHelp">?</button>
+                    <span id="humanCurationHelp" class="help-tooltip" role="tooltip">
+                        Replaces algorithmic recommendations with deliberate paths: search, subscriptions, Watch Later, YouTube History, and Budget History.
+                    </span>
+                </span>
+                <input id="humanCurationToggle" type="checkbox" />
+            </div>
+            <label class="toggle-row">
+                <span>Block Shorts</span>
+                <input id="blockShortsToggle" type="checkbox" />
+            </label>
 
-            <section id="historyPanel" class="panel">
-                <div id="historyList" class="video-list"></div>
-            </section>
-
-            <section id="settingsPanel" class="panel settings-panel">
-                <p id="privateAccessStatus" class="notice" aria-live="polite"></p>
-
-                <label class="toggle-row">
-                    <span>Extension enabled</span>
-                    <input id="enabledToggle" type="checkbox" />
+            <div class="budget-row">
+                <label class="toggle-row flush">
+                    <span>Video budget</span>
+                    <input id="countBudgetToggle" type="checkbox" />
                 </label>
-                <label class="toggle-row">
-                    <span>Human curation</span>
-                    <input id="humanCurationToggle" type="checkbox" />
+                <label class="limit-row">
+                    <input id="countLimitInput" type="number" min="1" max="100" step="1" />
+                    <span>videos / 24h</span>
                 </label>
-                <label class="toggle-row">
-                    <span>Block Shorts</span>
-                    <input id="blockShortsToggle" type="checkbox" />
+            </div>
+
+            <div class="budget-row">
+                <label class="toggle-row flush">
+                    <span>Watch-time budget</span>
+                    <input id="timeBudgetToggle" type="checkbox" />
                 </label>
-
-                <fieldset class="budget-control">
-                    <label class="toggle-row flush">
-                        <span>Video-count budget</span>
-                        <input id="countBudgetToggle" type="checkbox" />
-                    </label>
-                    <label class="number-row">
-                        <span>Videos per 24 hours</span>
-                        <input id="countLimitInput" type="number" min="1" max="100" step="1" />
-                    </label>
-                </fieldset>
-
-                <fieldset class="budget-control">
-                    <label class="toggle-row flush">
-                        <span>Watch-time budget</span>
-                        <input id="timeBudgetToggle" type="checkbox" />
-                    </label>
-                    <label class="number-row">
-                        <span>Minutes per 24 hours</span>
-                        <input id="timeLimitInput" type="number" min="1" max="1440" step="1" />
-                    </label>
-                </fieldset>
-
-                <label class="select-row">
-                    <span>Repeat videos</span>
-                    <select id="rewatchPolicyInput">
-                        <option value="once-per-window">Count once per 24 hours</option>
-                        <option value="every-session">Count every playback</option>
-                    </select>
+                <label class="limit-row">
+                    <input id="timeLimitInput" type="number" min="1" max="1440" step="1" />
+                    <span>minutes / 24h</span>
                 </label>
+            </div>
 
+            <label class="select-row">
+                <span>Repeat videos</span>
+                <select id="rewatchPolicyInput">
+                    <option value="once-per-window">Count once per 24 hours</option>
+                    <option value="every-session">Count every playback</option>
+                </select>
+            </label>
+
+            <p id="privateAccessStatus" class="notice" aria-live="polite"></p>
+            <details class="advanced-settings">
+                <summary>Accountability and whitelisted videos</summary>
                 <section class="strict-section" aria-labelledby="strictModeTitle">
                     <h2 id="strictModeTitle">Strict mode</h2>
                     <p id="strictModeStatus"></p>
@@ -111,14 +104,35 @@
                     <input id="approvalPinInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter accountability PIN" />
                     <button type="submit">Approve change</button>
                 </form>
-                <p id="settingsMessage" class="status-message" aria-live="polite"></p>
 
                 <section class="exemptions" aria-labelledby="exemptionsTitle">
-                    <h2 id="exemptionsTitle">Exempt videos</h2>
+                    <h2 id="exemptionsTitle">Whitelisted videos</h2>
+                    <p>For videos you watch often, such as music. Whitelisted videos do not use either budget.</p>
                     <div id="exemptionsList"></div>
                 </section>
 
                 <button id="clearWindowButton" type="button" class="danger-action">Clear active 24 hours</button>
+            </details>
+            <p id="settingsMessage" class="status-message" aria-live="polite"></p>
+        </section>
+
+        <nav class="tabs" aria-label="Budget views">
+            <button type="button" class="tab active" data-tab="window">Last 24 hours</button>
+            <button type="button" class="tab" data-tab="history">History</button>
+            <button type="button" class="tab" data-tab="about">About</button>
+        </nav>
+
+        <main>
+            <section id="windowPanel" class="panel active">
+                <div id="windowList" class="video-list"></div>
+                <div class="link-row">
+                    <a id="budgetHistoryLink" href="./history.html" target="_blank">Budget History</a>
+                    <a href="https://www.youtube.com/feed/history" target="_blank">YouTube History</a>
+                </div>
+            </section>
+
+            <section id="historyPanel" class="panel">
+                <div id="historyList" class="video-list"></div>
             </section>
 
             <section id="aboutPanel" class="panel about-panel">

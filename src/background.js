@@ -5,16 +5,18 @@ if (!globalThis.AttentionBudgetDomain && typeof importScripts === "function") {
 }
 
 const {
+    appendWatchEvent,
+    clearActiveBudgetWindow,
     STORAGE_KEYS,
     findExemptVideo,
     getBudgetUsage,
     getBudgetWindowEntries,
     getThumbnailUrl,
     isLimitLocked,
-    isWatchEventWithinWindow,
     isWeakeningSettingsChange,
     normalizeLedger,
     normalizeSettings,
+    pruneLedgerWatchEvents,
     setActiveEntriesBudgetExempt,
 } = globalThis.AttentionBudgetDomain;
 
@@ -80,7 +82,12 @@ async function addMediaToLedger(message) {
     const existingEntry = activeEntries.find(
         (entry) => entry.videoId === media.videoId,
     );
-    if (existingEntry && settings.rewatchPolicy === "once-per-window") {
+    const shortBlocked = media.type === "short" && settings.blockShorts;
+    if (
+        existingEntry &&
+        settings.rewatchPolicy === "once-per-window" &&
+        !shortBlocked
+    ) {
         return {
             added: true,
             reused: true,
@@ -91,7 +98,6 @@ async function addMediaToLedger(message) {
     }
 
     const usage = getBudgetUsage(settings, ledger);
-    const shortBlocked = media.type === "short" && settings.blockShorts;
     if (usage.exhausted || shortBlocked) {
         const authorization = await authorizeOverride(settings, message);
         if (!authorization.accepted) {
@@ -101,6 +107,16 @@ async function addMediaToLedger(message) {
                 usage,
             };
         }
+    }
+
+    if (existingEntry && settings.rewatchPolicy === "once-per-window") {
+        return {
+            added: true,
+            reused: true,
+            entryId: existingEntry.id,
+            addedAt: existingEntry.addedAt,
+            usage: getBudgetUsage(settings, ledger),
+        };
     }
 
     const page = message.pageUpdates || {};
@@ -168,26 +184,25 @@ async function updateEntry(message) {
                 : new Date().toISOString();
             nextEntry.watchedSeconds =
                 Math.max(0, Number(entry.watchedSeconds) || 0) + delta;
-            nextEntry.watchEvents = [
-                ...(Array.isArray(entry.watchEvents)
-                    ? entry.watchEvents.filter((event) =>
-                          isWatchEventWithinWindow(event, Date.parse(recordedAt)),
-                      )
-                    : []),
-                { recordedAt, seconds: delta },
-            ].slice(-20_000);
+            nextEntry.watchEvents = appendWatchEvent(
+                entry.watchEvents,
+                recordedAt,
+                delta,
+                Date.parse(recordedAt),
+            );
             nextEntry.watchTimeTracked = true;
         }
         return nextEntry;
     });
 
+    const settings = await getSettings();
     if (updated) {
         await setLedger(nextLedger);
     }
 
-    const settings = await getSettings();
     return {
         updated,
+        reason: updated ? null : "entry-not-found",
         usage: getBudgetUsage(settings, nextLedger),
     };
 }
@@ -200,11 +215,7 @@ async function clearActiveWindow(message) {
     }
 
     const ledger = await getLedger();
-    await setLedger(
-        ledger.filter(
-            (entry) => !globalThis.AttentionBudgetDomain.isWithinBudgetWindow(entry),
-        ),
-    );
+    await setLedger(clearActiveBudgetWindow(ledger));
     return { cleared: true };
 }
 
@@ -219,8 +230,14 @@ async function enableStrictMode(message) {
         return { saved: false, reason: "already-active" };
     }
 
-    await setSettings(requestedSettings);
-    return { saved: true, settings: requestedSettings };
+    const nextSettings = normalizeSettings({
+        ...currentSettings,
+        ...requestedSettings,
+        exemptVideos: currentSettings.exemptVideos,
+        limitLock: requestedSettings.limitLock,
+    });
+    await setSettings(nextSettings);
+    return { saved: true, settings: nextSettings };
 }
 
 async function disableStrictMode(message) {
@@ -298,8 +315,10 @@ async function addExemptVideo(message) {
         exemptVideos: [...settings.exemptVideos, video],
     });
     const ledger = await getLedger();
-    await setLedger(setActiveEntriesBudgetExempt(ledger, video.videoId, true));
-    await setSettings(nextSettings);
+    await setSettingsAndLedger(
+        nextSettings,
+        setActiveEntriesBudgetExempt(ledger, video.videoId, true),
+    );
     return { saved: true, settings: nextSettings };
 }
 
@@ -316,10 +335,14 @@ async function removeExemptVideo(message) {
         ),
     });
     const ledger = await getLedger();
-    await setLedger(
-        setActiveEntriesBudgetExempt(ledger, message.videoId, false),
+    await setSettingsAndLedger(
+        nextSettings,
+        ledger.map((entry) =>
+            entry.videoId === message.videoId
+                ? { ...entry, budgetExempt: false }
+                : entry,
+        ),
     );
-    await setSettings(nextSettings);
     return { saved: true, settings: nextSettings };
 }
 
@@ -374,16 +397,45 @@ async function getLedger() {
 
 function setLedger(ledger) {
     return storageSet({
-        [STORAGE_KEYS.ledger]: normalizeLedger(ledger).slice(-MAX_LEDGER_ENTRIES),
+        [STORAGE_KEYS.ledger]: pruneLedgerWatchEvents(ledger).slice(
+            -MAX_LEDGER_ENTRIES,
+        ),
+    });
+}
+
+function setSettingsAndLedger(settings, ledger) {
+    return storageSet({
+        [STORAGE_KEYS.settings]: normalizeSettings(settings),
+        [STORAGE_KEYS.ledger]: pruneLedgerWatchEvents(ledger).slice(
+            -MAX_LEDGER_ENTRIES,
+        ),
     });
 }
 
 function storageGet(keys) {
-    return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
+    return new Promise((resolve, reject) => {
+        chrome.storage.local.get(keys, (value) => {
+            const error = chrome.runtime.lastError;
+            if (error) {
+                reject(new Error(error.message));
+                return;
+            }
+            resolve(value);
+        });
+    });
 }
 
 function storageSet(values) {
-    return new Promise((resolve) => chrome.storage.local.set(values, resolve));
+    return new Promise((resolve, reject) => {
+        chrome.storage.local.set(values, () => {
+            const error = chrome.runtime.lastError;
+            if (error) {
+                reject(new Error(error.message));
+                return;
+            }
+            resolve();
+        });
+    });
 }
 
 async function verifyPin(pin, limitLock) {

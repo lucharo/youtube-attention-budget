@@ -15,14 +15,14 @@ Attention Budget makes each new piece of YouTube content a conscious choice.
 - Set a video-count budget, watch-time budget, or both.
 - Use a rolling 24-hour window rather than a midnight reset.
 - Pause new videos before they enter the budget.
-- Exempt deliberate repeat-use videos such as music.
+- Whitelist videos you watch often, such as music, so they use neither budget.
 - Ask an accountability partner to hold the strict-mode PIN.
-- Replace the recommendation feed with search, Watch Later, subscriptions, and history through optional Human curation.
+- Replace the recommendation feed with search, Watch Later, subscriptions, and history through optional Minimal YouTube / Human curation mode.
 - Keep all settings and history local to the browser.
 
 ## Permission Justification
 
-- `storage`: saves local settings, exemptions, and attention history.
+- `storage`: saves local settings, whitelisted videos, and attention history.
 - `tabs`: closes the current YouTube tab when the user rejects a video.
 - YouTube content-script access: displays admission gates and Human curation controls.
 - `i.ytimg.com`: displays saved video thumbnails in local history.

@@ -60,7 +60,17 @@ describe("getBudgetUsage", () => {
                     timeBudgetEnabled: true,
                     timeLimitMinutes: 30,
                 },
-                [entry({ watchedSeconds: 1800 })],
+                [
+                    entry({
+                        watchedSeconds: 1800,
+                        watchEvents: [
+                            {
+                                recordedAt: "2026-07-11T11:00:00.000Z",
+                                seconds: 1800,
+                            },
+                        ],
+                    }),
+                ],
                 NOW,
             ),
         ).toMatchObject({
@@ -82,7 +92,17 @@ describe("getBudgetUsage", () => {
                     timeBudgetEnabled: true,
                     timeLimitMinutes: 1,
                 },
-                [entry({ watchedSeconds: 60 })],
+                [
+                    entry({
+                        watchedSeconds: 60,
+                        watchEvents: [
+                            {
+                                recordedAt: "2026-07-11T11:00:00.000Z",
+                                seconds: 60,
+                            },
+                        ],
+                    }),
+                ],
                 NOW,
             ),
         ).toMatchObject({
@@ -129,6 +149,12 @@ describe("getBudgetUsage", () => {
                         addedAt: "2026-07-10T11:00:00.000Z",
                         watchedSeconds: 120,
                         lastWatchedAt: "2026-07-11T11:30:00.000Z",
+                        watchEvents: [
+                            {
+                                recordedAt: "2026-07-11T11:30:00.000Z",
+                                seconds: 120,
+                            },
+                        ],
                     }),
                 ],
                 NOW,
@@ -158,6 +184,39 @@ describe("getBudgetUsage", () => {
             ),
         ).toMatchObject({ watchedSeconds: 30 });
     });
+
+    test("does not charge unverifiable legacy totals to the current window", () => {
+        expect(
+            domain.getBudgetUsage(
+                { timeBudgetEnabled: true },
+                [entry({ watchedSeconds: 7200, lastWatchedAt: new Date(NOW).toISOString() })],
+                NOW,
+            ).watchedSeconds,
+        ).toBe(0);
+    });
+
+    test("excludes current whitelist ids even on older admissions", () => {
+        expect(
+            domain.getBudgetUsage(
+                {
+                    timeBudgetEnabled: true,
+                    exemptVideos: [{ videoId: "video-1" }],
+                },
+                [
+                    entry({
+                        addedAt: "2026-07-10T11:00:00.000Z",
+                        watchEvents: [
+                            {
+                                recordedAt: "2026-07-11T11:30:00.000Z",
+                                seconds: 120,
+                            },
+                        ],
+                    }),
+                ],
+                NOW,
+            ).watchedSeconds,
+        ).toBe(0);
+    });
 });
 
 describe("rolling window expiry", () => {
@@ -178,7 +237,152 @@ describe("rolling window expiry", () => {
     });
 });
 
+describe("watch event storage", () => {
+    test("coalesces nearby increments and prunes expired events", () => {
+        const events = domain.appendWatchEvent(
+            [
+                {
+                    recordedAt: "2026-07-10T11:59:59.000Z",
+                    seconds: 30,
+                },
+                {
+                    recordedAt: "2026-07-11T11:59:30.000Z",
+                    seconds: 10,
+                },
+            ],
+            "2026-07-11T11:59:55.000Z",
+            5,
+            NOW,
+        );
+
+        expect(events).toEqual([
+            {
+                recordedAt: "2026-07-11T11:59:55.000Z",
+                seconds: 15,
+            },
+        ]);
+    });
+
+    test("starts a new bucket and ignores invalid increments", () => {
+        const existing = [
+            {
+                recordedAt: "2026-07-11T11:58:30.000Z",
+                seconds: 10,
+            },
+        ];
+        const appended = domain.appendWatchEvent(
+            existing,
+            "2026-07-11T11:59:05.000Z",
+            5,
+            NOW,
+        );
+
+        expect(appended).toHaveLength(2);
+        expect(domain.appendWatchEvent(existing, "invalid", 5, NOW)).toEqual(
+            existing,
+        );
+        expect(
+            domain.appendWatchEvent(existing, "2026-07-11T11:59:05.000Z", 0, NOW),
+        ).toEqual(existing);
+    });
+
+    test("prunes expired events across the ledger", () => {
+        const pruned = domain.pruneLedgerWatchEvents(
+            [
+                entry({
+                    watchEvents: [
+                        {
+                            recordedAt: "2026-07-10T11:59:59.000Z",
+                            seconds: 10,
+                        },
+                        {
+                            recordedAt: "2026-07-11T11:59:00.000Z",
+                            seconds: 5,
+                        },
+                    ],
+                }),
+            ],
+            NOW,
+        );
+
+        expect(pruned[0].watchEvents).toEqual([
+            {
+                recordedAt: "2026-07-11T11:59:00.000Z",
+                seconds: 5,
+            },
+        ]);
+    });
+});
+
+describe("clearActiveBudgetWindow", () => {
+    test("removes active admissions and recent watch events from retained history", () => {
+        const cleared = domain.clearActiveBudgetWindow(
+            [
+                entry(),
+                entry({
+                    id: "expired-entry",
+                    addedAt: "2026-07-10T11:00:00.000Z",
+                    watchedSeconds: 180,
+                    watchEvents: [
+                        {
+                            recordedAt: "2026-07-10T11:30:00.000Z",
+                            seconds: 60,
+                        },
+                        {
+                            recordedAt: "2026-07-11T11:30:00.000Z",
+                            seconds: 120,
+                        },
+                    ],
+                }),
+            ],
+            NOW,
+        );
+
+        expect(cleared).toHaveLength(1);
+        expect(cleared[0].id).toBe("expired-entry");
+        expect(cleared[0].watchEvents).toEqual([]);
+        expect(
+            domain.getBudgetUsage({ timeBudgetEnabled: true }, cleared, NOW)
+                .watchedSeconds,
+        ).toBe(0);
+    });
+
+    test("does not recreate explicitly cleared watch events from totals", () => {
+        expect(
+            domain.normalizeLedger([
+                entry({ watchedSeconds: 120, watchEvents: [] }),
+            ])[0].watchEvents,
+        ).toEqual([]);
+    });
+});
+
 describe("strict-mode weakening", () => {
+    const weakeningChanges = [
+        [{ enabled: true }, { enabled: false }],
+        [{ humanCuration: true }, { humanCuration: false }],
+        [{ blockShorts: true }, { blockShorts: false }],
+        [
+            { countBudgetEnabled: true },
+            { countBudgetEnabled: false },
+        ],
+        [
+            { timeBudgetEnabled: true },
+            { timeBudgetEnabled: false },
+        ],
+        [
+            { timeBudgetEnabled: true, timeLimitMinutes: 30 },
+            { timeBudgetEnabled: true, timeLimitMinutes: 31 },
+        ],
+        [
+            { rewatchPolicy: "every-session" },
+            { rewatchPolicy: "once-per-window" },
+        ],
+    ];
+
+    test.each(weakeningChanges)("protects every weakening settings clause", (current, next) => {
+        expect(domain.isWeakeningSettingsChange(current, next)).toBe(true);
+    });
+
     test("treats raising an enabled limit as weakening", () => {
         expect(
             domain.isWeakeningSettingsChange(
@@ -196,6 +400,41 @@ describe("strict-mode weakening", () => {
             ),
         ).toBe(false);
     });
+
+    test("allows changing repeat videos to the stricter every-session policy", () => {
+        expect(
+            domain.isWeakeningSettingsChange(
+                { rewatchPolicy: "once-per-window" },
+                { rewatchPolicy: "every-session" },
+            ),
+        ).toBe(false);
+    });
+});
+
+describe("settings bounds and locks", () => {
+    test("clamps count and time limits", () => {
+        expect(domain.sanitizeCountLimit(101)).toBe(100);
+        expect(domain.sanitizeCountLimit(0)).toBe(10);
+        expect(domain.sanitizeTimeLimitMinutes(1441)).toBe(1440);
+        expect(domain.sanitizeTimeLimitMinutes(0)).toBe(30);
+        expect(domain.sanitizeTimeLimitMinutes("invalid")).toBe(30);
+    });
+
+    test("rejects malformed locks and detects active locks", () => {
+        expect(domain.normalizeLimitLock({ pinHash: "missing-fields" })).toBeNull();
+        const settings = {
+            limitLock: {
+                salt: "salt",
+                pinHash: "hash",
+                createdAt: "2026-07-11T11:00:00.000Z",
+                lockedUntil: "2026-07-11T13:00:00.000Z",
+            },
+        };
+        expect(domain.isLimitLocked(settings, NOW)).toBe(true);
+        expect(domain.isLimitLocked(settings, Date.parse("2026-07-11T13:00:00.000Z"))).toBe(
+            false,
+        );
+    });
 });
 
 describe("video exemptions", () => {
@@ -210,6 +449,15 @@ describe("video exemptions", () => {
             { videoId: "video-1", title: "Exempt YouTube video" },
             { videoId: "video-2", title: "Music" },
         ]);
+    });
+
+    test("does not silently discard large whitelists", () => {
+        const videos = Array.from({ length: 501 }, (_, index) => ({
+            videoId: `video-${index}`,
+            title: `Video ${index}`,
+        }));
+
+        expect(domain.normalizeExemptVideos(videos)).toHaveLength(501);
     });
 
     test("removing an exemption restores active entries to budget usage", () => {

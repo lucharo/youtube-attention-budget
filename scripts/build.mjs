@@ -31,11 +31,16 @@ for (const [browser, target] of Object.entries(targets)) {
     const manifest = JSON.parse(await readFile(path.join(target, "manifest.json"), "utf8"));
     const zipName = `attention-budget-for-youtube-${manifest.version}-${browser}.zip`;
     const zipPath = path.join(dist, zipName);
-    const zip = Bun.spawn(["zip", "-qr", zipPath, "."], {
-        cwd: target,
-        stderr: "inherit",
-        stdout: "inherit",
-    });
+    let zip;
+    try {
+        zip = Bun.spawn(["zip", "-qr", zipPath, "."], {
+            cwd: target,
+            stderr: "inherit",
+            stdout: "inherit",
+        });
+    } catch (error) {
+        throw new Error("Packaging requires the zip CLI.", { cause: error });
+    }
     const exitCode = await zip.exited;
     if (exitCode !== 0) {
         throw new Error(`Could not package ${browser} build.`);

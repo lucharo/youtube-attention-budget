@@ -7,7 +7,6 @@ const tabs = [...document.querySelectorAll(".tab")];
 const panels = {
     window: document.getElementById("windowPanel"),
     history: document.getElementById("historyPanel"),
-    settings: document.getElementById("settingsPanel"),
     about: document.getElementById("aboutPanel"),
 };
 const countRemaining = document.getElementById("countRemaining");
@@ -32,6 +31,7 @@ const disableStrictModeButton = document.getElementById("disableStrictModeButton
 const approvalForm = document.getElementById("approvalForm");
 const approvalTitle = document.getElementById("approvalTitle");
 const approvalPinInput = document.getElementById("approvalPinInput");
+const advancedSettings = document.querySelector(".advanced-settings");
 const settingsMessage = document.getElementById("settingsMessage");
 const exemptionsList = document.getElementById("exemptionsList");
 const clearWindowButton = document.getElementById("clearWindowButton");
@@ -63,11 +63,14 @@ async function init() {
     clearWindowButton.addEventListener("click", clearActiveWindow);
     exemptionsList.addEventListener("click", removeExemption);
     chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (
-            areaName === "local" &&
-            (changes[STORAGE_KEYS.settings] || changes[STORAGE_KEYS.ledger])
-        ) {
+        if (areaName !== "local") {
+            return;
+        }
+
+        if (changes[STORAGE_KEYS.settings]) {
             render();
+        } else if (changes[STORAGE_KEYS.ledger]) {
+            render({ updateSettingsForm: false });
         }
     });
     budgetHistoryLink.href = chrome.runtime.getURL("src/history.html");
@@ -75,7 +78,7 @@ async function init() {
     await Promise.all([render(), renderPrivateAccess()]);
 }
 
-async function render() {
+async function render({ updateSettingsForm = true } = {}) {
     const [settings, ledger] = await Promise.all([getSettings(), getLedger()]);
     const usage = BudgetDomain.getBudgetUsage(settings, ledger);
     const weekEntries = ledger.filter((entry) => isAddedWithinLastDays(entry, 7));
@@ -88,16 +91,18 @@ async function render() {
         : "Off";
     summaryText.textContent = `${usage.countUsed} videos and ${BudgetDomain.formatDuration(usage.watchedSeconds)} watched in the last 24 hours. ${weekEntries.length} videos in the last 7 days.`;
 
-    enabledToggle.checked = settings.enabled;
-    humanCurationToggle.checked = settings.humanCuration;
-    blockShortsToggle.checked = settings.blockShorts;
-    countBudgetToggle.checked = settings.countBudgetEnabled;
-    countLimitInput.value = settings.countLimit;
-    countLimitInput.disabled = !settings.countBudgetEnabled;
-    timeBudgetToggle.checked = settings.timeBudgetEnabled;
-    timeLimitInput.value = settings.timeLimitMinutes;
-    timeLimitInput.disabled = !settings.timeBudgetEnabled;
-    rewatchPolicyInput.value = settings.rewatchPolicy;
+    if (updateSettingsForm) {
+        enabledToggle.checked = settings.enabled;
+        humanCurationToggle.checked = settings.humanCuration;
+        blockShortsToggle.checked = settings.blockShorts;
+        countBudgetToggle.checked = settings.countBudgetEnabled;
+        countLimitInput.value = settings.countLimit;
+        countLimitInput.disabled = !settings.countBudgetEnabled;
+        timeBudgetToggle.checked = settings.timeBudgetEnabled;
+        timeLimitInput.value = settings.timeLimitMinutes;
+        timeLimitInput.disabled = !settings.timeBudgetEnabled;
+        rewatchPolicyInput.value = settings.rewatchPolicy;
+    }
 
     replaceWithTrustedMarkup(
         windowList,
@@ -113,8 +118,10 @@ async function render() {
             "Your local attention history is empty.",
         ),
     );
-    renderStrictMode(settings);
-    renderExemptions(settings.exemptVideos);
+    if (updateSettingsForm) {
+        renderStrictMode(settings);
+        renderExemptions(settings.exemptVideos);
+    }
 }
 
 function setActiveTab(tabName) {
@@ -146,7 +153,7 @@ function renderEntries(entries, emptyText) {
 
 function formatEntryMeta(entry) {
     const status = entry.budgetExempt
-        ? "Exempt"
+        ? "Whitelisted"
         : entry.completedAt
           ? "Finished"
           : "Budgeted";
@@ -301,6 +308,7 @@ async function approvePendingAction(event) {
 }
 
 function showApprovalForm() {
+    advancedSettings.open = true;
     approvalTitle.textContent = pendingAction.title;
     approvalForm.hidden = false;
     approvalPinInput.value = "";
@@ -316,9 +324,13 @@ function renderStrictMode(settings) {
     } else {
         strictModeStatus.textContent = "PIN approval protects over-budget viewing and weaker settings.";
     }
+    approvalForm.hidden = !pendingAction;
     if (pendingAction) {
-        approvalForm.hidden = false;
+        advancedSettings.open = true;
         approvalTitle.textContent = pendingAction.title;
+    } else {
+        approvalTitle.textContent = "PIN required";
+        approvalPinInput.value = "";
     }
 }
 
@@ -326,7 +338,7 @@ function renderExemptions(videos) {
     if (!videos.length) {
         replaceWithTrustedMarkup(
             exemptionsList,
-            '<p class="empty compact">No exempt videos.</p>',
+            '<p class="empty compact">No whitelisted videos.</p>',
         );
         return;
     }
@@ -338,7 +350,7 @@ function renderExemptions(videos) {
                 (video) => `
                 <div class="exemption-row">
                     <a href="${escapeAttribute(video.url)}" target="_blank">${escapeHtml(video.title)}</a>
-                    <button type="button" data-remove-exemption="${escapeAttribute(video.videoId)}" aria-label="Remove ${escapeAttribute(video.title)} from exemptions">Remove</button>
+                    <button type="button" data-remove-exemption="${escapeAttribute(video.videoId)}" aria-label="Remove ${escapeAttribute(video.title)} from the whitelist">Remove</button>
                 </div>
             `,
             )
@@ -363,8 +375,8 @@ async function removeExemption(event) {
     });
     setSettingsMessage(
         response?.ok && response.saved
-            ? "Video returned to the attention budget."
-            : "Exemption could not be removed.",
+            ? "Video removed from the whitelist."
+            : "Video could not be removed from the whitelist.",
         response?.ok && response.saved ? "success" : "error",
     );
     await render();
@@ -413,7 +425,16 @@ function storageGet(keys) {
 }
 
 function sendRuntimeMessage(message) {
-    return new Promise((resolve) => chrome.runtime.sendMessage(message, resolve));
+    return new Promise((resolve) => {
+        chrome.runtime.sendMessage(message, (response) => {
+            const error = chrome.runtime.lastError;
+            resolve(
+                error
+                    ? { ok: false, error: error.message }
+                    : response || { ok: false, error: "No background response." },
+            );
+        });
+    });
 }
 
 function setSettingsMessage(message, kind) {
