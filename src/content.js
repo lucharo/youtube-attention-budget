@@ -1,23 +1,12 @@
 "use strict";
 
-const STORAGE_KEYS = {
-    settings: "ytBudgetSettings",
-    ledger: "ytBudgetLedger",
-};
-
-const DEFAULT_SETTINGS = {
-    enabled: true,
-    dailyLimit: 10,
-    blockHome: true,
-    blockShorts: true,
-    limitLock: null,
-};
+const BudgetDomain = globalThis.AttentionBudgetDomain;
+const { DEFAULT_SETTINGS, STORAGE_KEYS } = BudgetDomain;
 
 const ROUTE_CHECK_MS = 400;
 const WATCH_LATER_RETRY_MS = 600;
 const PROGRESS_SYNC_MS = 5000;
 const CONSENT_RETRY_MS = 1000;
-const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PROMPT_CANCELLED = Symbol("yt-budget-prompt-cancelled");
 
 let currentUrl = window.location.href;
@@ -52,6 +41,10 @@ function applyRuntimeSettings(settings) {
     document.documentElement.classList.toggle(
         "yt-budget-enabled",
         runtimeSettings.enabled,
+    );
+    document.documentElement.classList.toggle(
+        "yt-budget-human-curation",
+        runtimeSettings.enabled && runtimeSettings.humanCuration,
     );
     scheduleLockExpiry(settings);
     return runtimeSettings;
@@ -130,7 +123,7 @@ async function handleRoute(options = {}) {
 
     clearConsentRetry();
 
-    if (isHomePage() && settings.blockHome) {
+    if (isHomePage() && settings.humanCuration) {
         removePrompt();
         await stopVideoTracking(true);
         currentMediaKey = null;
@@ -178,20 +171,55 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    const budgetWindowEntries = getBudgetWindowEntries(ledger);
-    const existingEntry = findBudgetWindowEntry(ledger, media.videoId);
+    if (BudgetDomain.findExemptVideo(settings, media.videoId)) {
+        removePrompt();
+        await stopVideoTracking(true);
+        return;
+    }
 
-    if (existingEntry) {
-        await updateTodaysEntry(
-            media.videoId,
+    const usage = BudgetDomain.getBudgetUsage(settings, ledger);
+    const existingEntry = findBudgetWindowEntry(ledger, media.videoId);
+    const budgetEnabled =
+        settings.countBudgetEnabled || settings.timeBudgetEnabled;
+    const blockedShort = media.type === "short" && settings.blockShorts;
+
+    if (!budgetEnabled && !blockedShort) {
+        removePrompt();
+        await stopVideoTracking(true);
+        return;
+    }
+
+    if (existingEntry && settings.rewatchPolicy === "once-per-window") {
+        await updateEntry(
+            existingEntry.id,
             mergeEntryPageUpdates(existingEntry, getEntryPageUpdates(media)),
-            existingEntry.budgetDate,
         );
         if (!isCurrentMedia(media)) {
             return;
         }
+
+        let timeOverrideGranted = false;
+        if (usage.timeReached) {
+            pauseCurrentVideo(media);
+            const decision = await showVideoPrompt({
+                media,
+                usage,
+                settings,
+                reason: "time",
+            });
+            if (decision === PROMPT_CANCELLED || !isCurrentMedia(media)) {
+                return;
+            }
+            if (!decision.accepted) {
+                chrome.runtime.sendMessage({ type: "close-current-tab" });
+                return;
+            }
+            timeOverrideGranted = true;
+        }
+
         removePrompt();
-        trackVideoProgress(media, existingEntry.budgetDate);
+        trackVideoProgress(media, existingEntry.id, { timeOverrideGranted });
+        getTrackedVideoElement(media)?.play().catch(() => {});
         return;
     }
 
@@ -200,15 +228,14 @@ async function handleMediaPage(media, settings, options = {}) {
     }
     pauseCurrentVideo(media);
 
-    const accepted = await showVideoPrompt({
+    const decision = await showVideoPrompt({
         media,
-        used: budgetWindowEntries.length,
-        limit: settings.dailyLimit,
-        shortsBlocked: media.type === "short" && settings.blockShorts,
-        limitLocked: isLimitLocked(settings),
+        usage,
+        settings,
+        reason: "admission",
     });
 
-    if (accepted === PROMPT_CANCELLED) {
+    if (decision === PROMPT_CANCELLED) {
         return;
     }
 
@@ -216,12 +243,24 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    if (!accepted) {
+    if (decision.exempt) {
+        const exemption = await addExemptVideo(media, decision.pin);
+        if (exemption?.saved) {
+            getTrackedVideoElement(media)?.play().catch(() => {});
+            return;
+        }
+    }
+
+    if (!decision.accepted) {
         chrome.runtime.sendMessage({ type: "close-current-tab" });
         return;
     }
 
-    const addResult = await addMediaToLedger(media);
+    const addResult = await addMediaToLedger(media, {
+        allowOverBudget:
+            usage.exhausted || (media.type === "short" && settings.blockShorts),
+        pin: decision.pin,
+    });
     if (!isCurrentMedia(media)) {
         return;
     }
@@ -231,16 +270,14 @@ async function handleMediaPage(media, settings, options = {}) {
     }
 
     if (!addResult.added) {
-        const noticeResult = await showLimitLockedNotice(settings.dailyLimit);
-        if (noticeResult === PROMPT_CANCELLED || !isCurrentMedia(media)) {
-            return;
-        }
-
         chrome.runtime.sendMessage({ type: "close-current-tab" });
         return;
     }
 
-    trackVideoProgress(media, addResult.budgetDate);
+    trackVideoProgress(media, addResult.entryId, {
+        timeOverrideGranted: usage.timeReached,
+    });
+    getTrackedVideoElement(media)?.play().catch(() => {});
 }
 
 async function renderHomeGate(settings) {
@@ -256,7 +293,7 @@ async function renderHomeGate(settings) {
     if (
         !isCurrentHomeGateRender(renderToken) ||
         !latestSettings.enabled ||
-        !latestSettings.blockHome
+        !latestSettings.humanCuration
     ) {
         removeHomeGate();
         return;
@@ -270,7 +307,7 @@ async function renderHomeGate(settings) {
     if (!gate) {
         gate = document.createElement("section");
         gate.className = "yt-budget-home-gate";
-        gate.setAttribute("aria-label", "YouTube Budget home");
+        gate.setAttribute("aria-label", "Attention Budget home");
         document.body.appendChild(gate);
     }
 
@@ -283,7 +320,7 @@ async function renderHomeGate(settings) {
             <a class="yt-budget-logo-link" href="https://www.youtube.com/" aria-label="YouTube">
                 ${renderYouTubeLogo()}
             </a>
-            <p class="yt-budget-modified">modified by YouTube Budget extension</p>
+            <p class="yt-budget-modified">Attention Budget for YouTube</p>
 
             <form class="yt-budget-search" role="search">
                 <input type="search" name="query" placeholder="Search" autocomplete="off" autofocus />
@@ -293,7 +330,7 @@ async function renderHomeGate(settings) {
             </form>
 
             <p class="yt-budget-search-stats">
-                Last 24 hours: ${stats.used} of ${stats.limit} videos added, ${formatDuration(stats.watchedWindowSeconds)} watched on those videos.
+                Last 24 hours: ${stats.countSummary}. ${formatDuration(stats.watchedWindowSeconds)} watched on budgeted videos.
                 Last 7 days: ${stats.weekCount} videos added, ${formatDuration(stats.weekWatchedSeconds)} watched on those videos${stats.hashtagCount ? `, ${stats.hashtagCount} hashtags` : ""}.
             </p>
 
@@ -305,13 +342,12 @@ async function renderHomeGate(settings) {
             </nav>
 
             <div class="yt-budget-budget-line" aria-live="polite">
-                <strong>${stats.remaining}</strong>
-                <span>${stats.remaining === 1 ? "video" : "videos"} left in this 24-hour window</span>
+                ${renderBudgetRemaining(stats)}
             </div>
 
             <aside class="yt-budget-principle">
                 <strong>Search first. Recommendations off.</strong>
-                <span>YouTube is good at finding things we like. That can be useful, and it can also turn one good video into a long trail of tabs. YouTube Budget keeps search, subscriptions, and Watch Later available while removing the home feed.</span>
+                <span>YouTube is good at finding things we like. That can be useful, and it can also turn one good video into a long trail of tabs. Attention Budget keeps search, subscriptions, and Watch Later available while removing the home feed.</span>
             </aside>
 
             ${renderContinueList(suggestions)}
@@ -403,7 +439,7 @@ async function renderWatchLaterTools(settings) {
     if (!tools) {
         tools = document.createElement("section");
         tools.className = "yt-budget-watch-later-tools";
-        tools.setAttribute("aria-label", "YouTube Budget Watch Later tools");
+        tools.setAttribute("aria-label", "Attention Budget Watch Later tools");
         host.prepend(tools);
     }
 
@@ -415,7 +451,7 @@ async function renderWatchLaterTools(settings) {
     tools.innerHTML = `
         <div>
             <p class="yt-budget-tool-title">Watch Later</p>
-            <p class="yt-budget-tool-copy">${stats.remaining} ${stats.remaining === 1 ? "video" : "videos"} left in this 24-hour window. Search and shuffle use the videos currently loaded on this page.</p>
+            <p class="yt-budget-tool-copy">${stripHtml(renderBudgetRemaining(stats))}. Search and shuffle use the videos currently loaded on this page.</p>
         </div>
         <div class="yt-budget-watch-later-actions">
             <input type="search" class="yt-budget-watch-later-search" placeholder="Search Watch Later" autocomplete="off" />
@@ -568,7 +604,7 @@ function isCurrentWatchLaterRender(renderToken) {
     return renderToken === watchLaterRenderToken && isWatchLaterPage();
 }
 
-async function addMediaToLedger(media) {
+async function addMediaToLedger(media, authorization = {}) {
     if (!isCurrentMedia(media)) {
         return false;
     }
@@ -581,6 +617,8 @@ async function addMediaToLedger(media) {
             videoId: media.videoId,
         },
         pageUpdates,
+        allowOverBudget: authorization.allowOverBudget === true,
+        pin: authorization.pin || "",
     });
     if (!response?.ok) {
         return null;
@@ -588,20 +626,38 @@ async function addMediaToLedger(media) {
 
     return {
         added: Boolean(response.added),
-        budgetDate: typeof response.budgetDate === "string" ? response.budgetDate : todayKey(),
+        exempt: response.exempt === true,
+        entryId: typeof response.entryId === "string" ? response.entryId : null,
+        reason: typeof response.reason === "string" ? response.reason : null,
     };
 }
 
-async function updateTodaysEntry(videoId, updates, budgetDate = todayKey()) {
-    await sendRuntimeMessage({
-        type: "update-todays-entry",
-        videoId,
-        budgetDate,
+async function updateEntry(entryId, updates) {
+    return sendRuntimeMessage({
+        type: "update-entry",
+        entryId,
         updates,
     });
 }
 
-async function trackVideoProgress(media, budgetDate = todayKey()) {
+async function addExemptVideo(media, pin = "") {
+    const page = getEntryPageUpdates(media);
+    return sendRuntimeMessage({
+        type: "add-exempt-video",
+        pin,
+        video: {
+            videoId: media.videoId,
+            title: page.title,
+            url: page.url,
+        },
+    });
+}
+
+async function trackVideoProgress(media, entryId, options = {}) {
+    if (!entryId) {
+        return;
+    }
+
     await stopVideoTracking(true);
     const trackerGeneration = ++videoTrackerGeneration;
 
@@ -626,6 +682,8 @@ async function trackVideoProgress(media, budgetDate = todayKey()) {
         let lastStartedAt = null;
         let completed = false;
         let syncTimer = null;
+        let timeGatePending = false;
+        let timeOverrideGranted = options.timeOverrideGranted === true;
         let lastEntryPageUpdates = getProgressPageUpdates(media);
 
         lastStartedAt = video.paused ? null : Date.now();
@@ -665,8 +723,8 @@ async function trackVideoProgress(media, budgetDate = todayKey()) {
                 pendingWatchedSeconds -= watchedSecondsDelta;
             }
 
-            await updateTodaysEntry(
-                media.videoId,
+            const response = await updateEntry(
+                entryId,
                 {
                     ...lastEntryPageUpdates,
                     durationSeconds: Number.isFinite(video.duration)
@@ -676,8 +734,40 @@ async function trackVideoProgress(media, budgetDate = todayKey()) {
                     lastWatchedAt: new Date().toISOString(),
                     ...extraUpdates,
                 },
-                budgetDate,
             );
+
+            if (
+                !options.force &&
+                response?.ok &&
+                response.usage?.timeReached &&
+                !timeOverrideGranted &&
+                !timeGatePending
+            ) {
+                timeGatePending = true;
+                video.pause();
+                const settings = await getSettings();
+                const decision = await showVideoPrompt({
+                    media,
+                    usage: response.usage,
+                    settings,
+                    reason: "time",
+                });
+                if (decision === PROMPT_CANCELLED) {
+                    timeGatePending = false;
+                    return response;
+                }
+
+                if (decision.accepted) {
+                    timeOverrideGranted = true;
+                    timeGatePending = false;
+                    await video.play().catch(() => {});
+                    return response;
+                }
+
+                chrome.runtime.sendMessage({ type: "close-current-tab" });
+            }
+
+            return response;
         };
 
         const markComplete = async () => {
@@ -757,47 +847,53 @@ async function stopVideoTracking(forceFinalSync = false) {
     await tracker.detach(forceFinalSync);
 }
 
-function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
+function showVideoPrompt({ media, usage, settings, reason }) {
     return new Promise((resolve) => {
         removePrompt();
 
-        const isOverLimit = used >= limit;
-        const hardLimitReached = isOverLimit && limitLocked;
-        const nextCount = used + 1;
         const isShort = media.type === "short";
-        const title = hardLimitReached
-            ? "Daily video limit reached"
-            : shortsBlocked
-            ? "Shorts are blocked by default"
-            : isOverLimit
-              ? "Daily video limit reached"
-              : `Add this ${isShort ? "Short" : "video"} to your budget?`;
-        const meter = hardLimitReached
-            ? `You have used ${used} of ${limit} videos in the last 24 hours. Raise the limit from the extension popup to add another.`
-            : shortsBlocked
-            ? `Shorts are blocked. You can close this tab or use one of your ${limit} video slots.`
-            : isOverLimit
-              ? `You have used ${used} of ${limit} videos in the last 24 hours. You can still add this one.`
-              : `This will be ${isShort ? "a Short" : `video ${nextCount}`} of ${limit} in the last 24 hours.`;
+        const shortsBlocked = isShort && settings.blockShorts;
+        const locked = isLimitLocked(settings);
+        const requiresOverride = reason === "time" || usage.exhausted || shortsBlocked;
+        const requiresPin = locked && requiresOverride;
+        const title = getPromptTitle({
+            isShort,
+            reason,
+            shortsBlocked,
+            usage,
+        });
+        const meter = getPromptMeter({
+            isShort,
+            reason,
+            settings,
+            shortsBlocked,
+            usage,
+        });
 
         const promptElement = document.createElement("div");
         pendingPrompt = promptElement;
         promptElement.className = "yt-budget-prompt-backdrop";
         promptElement.innerHTML = `
             <section class="yt-budget-prompt" role="dialog" aria-modal="true" aria-labelledby="yt-budget-prompt-title">
-                <p class="yt-budget-kicker">YouTube Budget</p>
+                <p class="yt-budget-kicker">Attention Budget</p>
                 <h2 id="yt-budget-prompt-title">${escapeHtml(title)}</h2>
                 <p class="yt-budget-video-title">${escapeHtml(getVideoTitle())}</p>
                 <p class="yt-budget-meter">${escapeHtml(meter)}</p>
-                <div class="yt-budget-prompt-actions${hardLimitReached ? " yt-budget-prompt-actions-single" : ""}">
-                    <button type="button" class="yt-budget-close-tab">Close tab</button>
-                    ${hardLimitReached ? "" : `<button type="button" class="yt-budget-add-video">${isOverLimit ? "Add anyway" : "Add video"}</button>`}
+                <div class="yt-budget-pin-group" ${requiresPin ? "" : "hidden"}>
+                    <label for="yt-budget-accountability-pin">Accountability PIN</label>
+                    <input id="yt-budget-accountability-pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter PIN" />
+                    <p class="yt-budget-pin-message" aria-live="polite"></p>
                 </div>
+                <div class="yt-budget-prompt-actions">
+                    <button type="button" class="yt-budget-close-tab">Close tab</button>
+                    <button type="button" class="yt-budget-add-video">${requiresOverride ? locked ? "Approve with PIN" : "Continue over budget" : "Add to budget"}</button>
+                </div>
+                ${reason === "admission" ? '<button type="button" class="yt-budget-exempt-video">Always exempt this video</button>' : ""}
             </section>
         `;
 
         let settled = false;
-        const finish = (accepted) => {
+        const finish = (decision) => {
             if (settled) {
                 return;
             }
@@ -811,11 +907,11 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
             if (activePrompt?.element === promptElement) {
                 activePrompt = null;
             }
-            resolve(accepted);
+            resolve(decision);
         };
         const onKeyDown = (event) => {
             if (event.key === "Escape") {
-                finish(false);
+                finish({ accepted: false, exempt: false, pin: "" });
             }
         };
 
@@ -826,27 +922,108 @@ function showVideoPrompt({ media, used, limit, shortsBlocked, limitLocked }) {
 
         promptElement
             .querySelector(".yt-budget-close-tab")
-            .addEventListener("click", () => finish(false));
+            .addEventListener("click", () =>
+                finish({ accepted: false, exempt: false, pin: "" }),
+            );
         promptElement
             .querySelector(".yt-budget-add-video")
-            ?.addEventListener("click", () => finish(true));
+            .addEventListener("click", async () => {
+                const pin = await authorizePromptAction({
+                    locked,
+                    promptElement,
+                    requiresPin,
+                });
+                if (pin === null) {
+                    return;
+                }
+
+                finish({ accepted: true, exempt: false, pin });
+            });
+        promptElement
+            .querySelector(".yt-budget-exempt-video")
+            ?.addEventListener("click", async () => {
+                const pin = await authorizePromptAction({
+                    locked,
+                    promptElement,
+                    requiresPin: locked,
+                });
+                if (pin === null) {
+                    return;
+                }
+
+                finish({ accepted: false, exempt: true, pin });
+            });
 
         document.addEventListener("keydown", onKeyDown);
         document.body.appendChild(promptElement);
         promptElement
-            .querySelector(".yt-budget-add-video, .yt-budget-close-tab")
+            .querySelector(
+                requiresPin
+                    ? "#yt-budget-accountability-pin"
+                    : ".yt-budget-add-video",
+            )
             .focus();
     });
 }
 
-function showLimitLockedNotice(limit) {
-    return showVideoPrompt({
-        media: getCurrentMedia() || { type: "video", videoId: "" },
-        used: limit,
-        limit,
-        shortsBlocked: false,
-        limitLocked: true,
-    });
+async function authorizePromptAction({ locked, promptElement, requiresPin }) {
+    if (!locked || !requiresPin) {
+        return "";
+    }
+
+    const pinGroup = promptElement.querySelector(".yt-budget-pin-group");
+    const pinInput = promptElement.querySelector("#yt-budget-accountability-pin");
+    const message = promptElement.querySelector(".yt-budget-pin-message");
+    pinGroup.hidden = false;
+    const pin = pinInput.value.trim();
+    if (!pin) {
+        message.textContent = "Enter the PIN set by your accountability partner.";
+        pinInput.focus();
+        return null;
+    }
+
+    const response = await sendRuntimeMessage({ type: "verify-pin", pin });
+    if (!response?.ok || !response.accepted) {
+        message.textContent = "That PIN did not approve this action.";
+        pinInput.select();
+        return null;
+    }
+
+    return pin;
+}
+
+function getPromptTitle({ isShort, reason, shortsBlocked, usage }) {
+    if (reason === "time" || usage.timeReached) {
+        return "Time budget reached";
+    }
+    if (usage.countReached) {
+        return "Video budget reached";
+    }
+    if (shortsBlocked) {
+        return "Shorts are paused";
+    }
+
+    return `Add this ${isShort ? "Short" : "video"} to your attention budget?`;
+}
+
+function getPromptMeter({ isShort, reason, settings, shortsBlocked, usage }) {
+    if (reason === "time" || usage.timeReached) {
+        return `${formatDuration(usage.watchedSeconds)} watched in the last 24 hours. Your time budget is ${settings.timeLimitMinutes} minutes.`;
+    }
+    if (usage.countReached) {
+        return `${usage.countUsed} of ${settings.countLimit} videos used in the last 24 hours.`;
+    }
+    if (shortsBlocked) {
+        return "Human curation keeps Shorts out of the default path. Continue only if this one is deliberate.";
+    }
+
+    const countCopy = settings.countBudgetEnabled
+        ? `This will be ${isShort ? "a Short" : `video ${usage.countUsed + 1}`} of ${settings.countLimit}.`
+        : "Video-count budgeting is off.";
+    const timeCopy = settings.timeBudgetEnabled
+        ? ` ${formatDuration(usage.timeRemainingSeconds)} remains on the time budget.`
+        : "";
+    return `${countCopy}${timeCopy}`;
 }
 
 function removePrompt() {
@@ -1022,70 +1199,15 @@ function sendRuntimeMessage(message) {
 }
 
 function normalizeSettings(value) {
-    const source = value && typeof value === "object" ? value : {};
-
-    return {
-        enabled:
-            typeof source.enabled === "boolean"
-                ? source.enabled
-                : DEFAULT_SETTINGS.enabled,
-        dailyLimit: sanitizeDailyLimit(source.dailyLimit),
-        blockHome:
-            typeof source.blockHome === "boolean"
-                ? source.blockHome
-                : DEFAULT_SETTINGS.blockHome,
-        blockShorts:
-            typeof source.blockShorts === "boolean"
-                ? source.blockShorts
-                : DEFAULT_SETTINGS.blockShorts,
-        limitLock: normalizeLimitLock(source.limitLock),
-    };
+    return BudgetDomain.normalizeSettings(value);
 }
 
 function getRuntimeSettings(settings) {
     return settings;
 }
 
-function sanitizeDailyLimit(value) {
-    const numberValue = Number.parseInt(value, 10);
-    if (!Number.isFinite(numberValue) || numberValue < 1) {
-        return DEFAULT_SETTINGS.dailyLimit;
-    }
-
-    return Math.min(numberValue, 100);
-}
-
-function normalizeLimitLock(value) {
-    if (!value || typeof value !== "object") {
-        return DEFAULT_SETTINGS.limitLock;
-    }
-
-    if (
-        typeof value.salt !== "string" ||
-        typeof value.pinHash !== "string" ||
-        typeof value.lockedUntil !== "string"
-    ) {
-        return DEFAULT_SETTINGS.limitLock;
-    }
-
-    return {
-        salt: value.salt,
-        pinHash: value.pinHash,
-        lockedUntil: value.lockedUntil,
-        createdAt:
-            typeof value.createdAt === "string"
-                ? value.createdAt
-                : new Date().toISOString(),
-    };
-}
-
 function isLimitLocked(settings) {
-    return isActiveLimitLock(settings.limitLock);
-}
-
-function isActiveLimitLock(limitLock) {
-    const lockedUntil = Date.parse(limitLock?.lockedUntil);
-    return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
+    return BudgetDomain.isLimitLocked(settings);
 }
 
 function isTrackingCurrentMedia(media, video) {
@@ -1157,39 +1279,11 @@ function getLinkedVideoId(href) {
 }
 
 function normalizeLedger(value) {
-    if (!Array.isArray(value)) {
-        return [];
-    }
-
-    return value
-        .filter(
-            (entry) =>
-                entry &&
-                typeof entry.videoId === "string" &&
-                typeof entry.budgetDate === "string",
-        )
-        .map((entry) => ({
-            ...entry,
-            mediaType: entry.mediaType === "short" ? "short" : "video",
-            title: typeof entry.title === "string" ? entry.title : "Untitled YouTube video",
-            url:
-                typeof entry.url === "string"
-                    ? entry.url
-                    : `https://www.youtube.com/watch?v=${encodeURIComponent(entry.videoId)}`,
-            thumbnailUrl:
-                typeof entry.thumbnailUrl === "string"
-                    ? entry.thumbnailUrl
-                    : getThumbnailUrl(entry.videoId),
-            watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
-                ? Math.max(0, Number(entry.watchedSeconds))
-                : 0,
-            watchTimeTracked: entry.watchTimeTracked === true,
-            hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
-        }));
+    return BudgetDomain.normalizeLedger(value);
 }
 
 function getBudgetWindowEntries(ledger) {
-    return ledger.filter(isWithinBudgetWindow);
+    return BudgetDomain.getBudgetWindowEntries(ledger);
 }
 
 function findBudgetWindowEntry(ledger, videoId) {
@@ -1212,6 +1306,7 @@ function getContinueEntries(ledger) {
 
 function getBudgetStats(ledger, settings) {
     const budgetWindowEntries = getBudgetWindowEntries(ledger);
+    const usage = BudgetDomain.getBudgetUsage(settings, ledger);
     const lastWeekEntries = ledger.filter((entry) => isAddedWithinLastDays(entry, 7));
     const hashtags = new Set(
         lastWeekEntries.flatMap((entry) =>
@@ -1220,11 +1315,18 @@ function getBudgetStats(ledger, settings) {
     );
 
     return {
-        used: budgetWindowEntries.length,
-        limit: settings.dailyLimit,
-        remaining: Math.max(settings.dailyLimit - budgetWindowEntries.length, 0),
+        countBudgetEnabled: settings.countBudgetEnabled,
+        countUsed: usage.countUsed,
+        countLimit: settings.countLimit,
+        countRemaining: usage.countRemaining,
+        timeBudgetEnabled: settings.timeBudgetEnabled,
+        timeLimitMinutes: settings.timeLimitMinutes,
+        timeRemainingSeconds: usage.timeRemainingSeconds,
+        countSummary: settings.countBudgetEnabled
+            ? `${usage.countUsed} of ${settings.countLimit} videos added`
+            : "video-count budget off",
         completedWindow: budgetWindowEntries.filter((entry) => entry.completedAt).length,
-        watchedWindowSeconds: sumWatchedSeconds(budgetWindowEntries),
+        watchedWindowSeconds: usage.watchedSeconds,
         weekCount: lastWeekEntries.length,
         weekWatchedSeconds: sumWatchedSeconds(lastWeekEntries),
         hashtagCount: hashtags.size,
@@ -1232,8 +1334,7 @@ function getBudgetStats(ledger, settings) {
 }
 
 function isWithinBudgetWindow(entry) {
-    const timestamp = Date.parse(entry.addedAt);
-    return Number.isFinite(timestamp) && Date.now() - timestamp <= BUDGET_WINDOW_MS;
+    return BudgetDomain.isWithinBudgetWindow(entry);
 }
 
 function isAddedWithinLastDays(entry, days) {
@@ -1246,24 +1347,7 @@ function isAddedWithinLastDays(entry, days) {
 }
 
 function sumWatchedSeconds(entries) {
-    return entries.reduce((total, entry) => {
-        const watched = Number(entry.watchedSeconds);
-        if (Number.isFinite(watched) && watched > 0) {
-            return total + watched;
-        }
-
-        const duration = Number(entry.durationSeconds);
-        if (
-            !entry.watchTimeTracked &&
-            entry.completedAt &&
-            Number.isFinite(duration) &&
-            duration > 0
-        ) {
-            return total + duration;
-        }
-
-        return total;
-    }, 0);
+    return BudgetDomain.sumWatchedSeconds(entries);
 }
 
 function todayKey() {
@@ -1276,15 +1360,27 @@ function todayKey() {
 }
 
 function formatDuration(totalSeconds) {
-    const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
+    return BudgetDomain.formatDuration(totalSeconds);
+}
 
-    if (hours > 0) {
-        return `${hours}h ${minutes}m`;
+function renderBudgetRemaining(stats) {
+    if (stats.countBudgetEnabled && stats.timeBudgetEnabled) {
+        return `<strong>${stats.countRemaining}</strong><span>${stats.countRemaining === 1 ? "video" : "videos"} and ${formatDuration(stats.timeRemainingSeconds)} left in this 24-hour window</span>`;
+    }
+    if (stats.countBudgetEnabled) {
+        return `<strong>${stats.countRemaining}</strong><span>${stats.countRemaining === 1 ? "video" : "videos"} left in this 24-hour window</span>`;
+    }
+    if (stats.timeBudgetEnabled) {
+        return `<strong>${formatDuration(stats.timeRemainingSeconds)}</strong><span>left in this 24-hour window</span>`;
     }
 
-    return `${minutes}m`;
+    return "Budgets are off";
+}
+
+function stripHtml(value) {
+    const container = document.createElement("div");
+    container.innerHTML = value;
+    return container.textContent.trim();
 }
 
 function renderYouTubeLogo() {

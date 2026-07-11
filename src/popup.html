@@ -3,100 +3,142 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>YouTube Daily Budget</title>
+        <title>Attention Budget for YouTube</title>
         <link rel="stylesheet" href="./popup.css" />
     </head>
     <body>
         <header>
-            <p class="kicker">YouTube</p>
-            <h1>Daily Budget</h1>
+            <p class="kicker">For YouTube</p>
+            <h1>Attention Budget</h1>
         </header>
 
-        <section class="summary" aria-live="polite">
-            <strong id="remainingCount">-</strong>
-            <span>
-                <span id="summaryText">Loading budget...</span>
-                <small id="statsText">Loading watch stats...</small>
-            </span>
+        <section class="metrics" aria-live="polite">
+            <div>
+                <strong id="countRemaining">-</strong>
+                <span>videos left</span>
+            </div>
+            <div>
+                <strong id="timeRemaining">-</strong>
+                <span>time left</span>
+            </div>
         </section>
+        <p id="summaryText" class="summary-text">Loading attention budget...</p>
 
         <nav class="tabs" aria-label="Popup sections">
-            <button type="button" class="tab active" data-tab="today">24 hours</button>
+            <button type="button" class="tab active" data-tab="window">24 hours</button>
             <button type="button" class="tab" data-tab="history">History</button>
             <button type="button" class="tab" data-tab="settings">Settings</button>
             <button type="button" class="tab" data-tab="about">About</button>
         </nav>
 
         <main>
-            <section id="todayPanel" class="panel active">
-                <div id="todayList" class="video-list"></div>
-                <a id="budgetHistoryLink" class="text-link" href="./history.html" target="_blank" rel="noopener noreferrer">Open Budget History</a>
-                <a class="text-link" href="https://www.youtube.com/feed/history" target="_blank" rel="noopener noreferrer">Open YouTube History</a>
+            <section id="windowPanel" class="panel active">
+                <div id="windowList" class="video-list"></div>
+                <div class="link-row">
+                    <a id="budgetHistoryLink" href="./history.html" target="_blank">Budget History</a>
+                    <a href="https://www.youtube.com/feed/history" target="_blank">YouTube History</a>
+                </div>
             </section>
 
             <section id="historyPanel" class="panel">
                 <div id="historyList" class="video-list"></div>
             </section>
 
-            <section id="settingsPanel" class="panel">
-                <label class="field-row">
+            <section id="settingsPanel" class="panel settings-panel">
+                <p id="privateAccessStatus" class="notice" aria-live="polite"></p>
+
+                <label class="toggle-row">
                     <span>Extension enabled</span>
                     <input id="enabledToggle" type="checkbox" />
                 </label>
-                <label class="field-row">
-                    <span>Disable YouTube home recommendations</span>
-                    <input id="blockHomeToggle" type="checkbox" />
+                <label class="toggle-row">
+                    <span>Human curation</span>
+                    <input id="humanCurationToggle" type="checkbox" />
                 </label>
-                <label class="field-row">
-                    <span>Block Shorts by default</span>
+                <label class="toggle-row">
+                    <span>Block Shorts</span>
                     <input id="blockShortsToggle" type="checkbox" />
                 </label>
-                <label class="field-stack">
-                    <span>Daily video limit</span>
-                    <input id="dailyLimitInput" type="number" min="1" max="100" step="1" />
-                    <small id="limitLockStatus">Limit is editable.</small>
-                </label>
-                <form id="limitLockForm" class="field-stack">
-                    <span>Strict mode for limit increases</span>
-                    <input id="limitLockPinInput" type="password" inputmode="numeric" minlength="4" autocomplete="new-password" placeholder="Set a PIN" />
-                    <select id="limitLockDurationInput" aria-label="Lock duration">
-                        <option value="1">1 hour</option>
-                        <option value="4">4 hours</option>
-                        <option value="24">24 hours</option>
-                        <option value="168">7 days</option>
+
+                <fieldset class="budget-control">
+                    <label class="toggle-row flush">
+                        <span>Video-count budget</span>
+                        <input id="countBudgetToggle" type="checkbox" />
+                    </label>
+                    <label class="number-row">
+                        <span>Videos per 24 hours</span>
+                        <input id="countLimitInput" type="number" min="1" max="100" step="1" />
+                    </label>
+                </fieldset>
+
+                <fieldset class="budget-control">
+                    <label class="toggle-row flush">
+                        <span>Watch-time budget</span>
+                        <input id="timeBudgetToggle" type="checkbox" />
+                    </label>
+                    <label class="number-row">
+                        <span>Minutes per 24 hours</span>
+                        <input id="timeLimitInput" type="number" min="1" max="1440" step="1" />
+                    </label>
+                </fieldset>
+
+                <label class="select-row">
+                    <span>Repeat videos</span>
+                    <select id="rewatchPolicyInput">
+                        <option value="once-per-window">Count once per 24 hours</option>
+                        <option value="every-session">Count every playback</option>
                     </select>
-                    <button id="limitLockButton" type="submit" class="secondary-action">Turn on strict mode</button>
+                </label>
+
+                <section class="strict-section" aria-labelledby="strictModeTitle">
+                    <h2 id="strictModeTitle">Strict mode</h2>
+                    <p id="strictModeStatus"></p>
+                    <form id="strictModeForm">
+                        <input id="strictModePinInput" type="password" inputmode="numeric" minlength="4" autocomplete="new-password" placeholder="Set accountability PIN" />
+                        <select id="strictModeDurationInput" aria-label="Strict-mode duration">
+                            <option value="1">1 hour</option>
+                            <option value="4">4 hours</option>
+                            <option value="24">24 hours</option>
+                            <option value="168">7 days</option>
+                        </select>
+                        <button type="submit">Turn on strict mode</button>
+                    </form>
+                    <button id="disableStrictModeButton" type="button" hidden>Turn off strict mode</button>
+                </section>
+
+                <form id="approvalForm" class="approval-form" hidden>
+                    <strong id="approvalTitle">PIN required</strong>
+                    <input id="approvalPinInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter accountability PIN" />
+                    <button type="submit">Approve change</button>
                 </form>
-                <form id="limitUnlockForm" class="field-stack" hidden>
-                    <span>Enter PIN to increase the limit</span>
-                    <input id="limitUnlockPinInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter PIN" />
-                    <button id="limitUnlockButton" type="submit" class="secondary-action">Increase limit</button>
-                </form>
-                <p id="limitLockMessage" class="status-message" aria-live="polite"></p>
-                <button id="clearTodayButton" type="button" class="secondary-action">Clear last 24 hours</button>
+                <p id="settingsMessage" class="status-message" aria-live="polite"></p>
+
+                <section class="exemptions" aria-labelledby="exemptionsTitle">
+                    <h2 id="exemptionsTitle">Exempt videos</h2>
+                    <div id="exemptionsList"></div>
+                </section>
+
+                <button id="clearWindowButton" type="button" class="danger-action">Clear active 24 hours</button>
             </section>
 
-            <section id="aboutPanel" class="panel">
-                <div class="about-copy">
-                    <strong>Search first. Recommendations off.</strong>
-                    <p>
-                        YouTube is good at finding things we like. That is useful. It can also turn one good video into a long trail of tabs.
-                    </p>
-                    <p>
-                        YouTube Budget keeps search, subscriptions, and Watch Later available, but removes the home feed and asks before a video enters your 24-hour budget.
-                    </p>
-                    <p>
-                        There is no universal right number of YouTube videos for every adult. A useful limit is one that still leaves room for sleep, movement, work, and the attention you want to keep.
-                    </p>
-                    <div class="resource-links" aria-label="Related resources">
-                        <a href="https://www.healthychildren.org/English/family-life/Media/Pages/helping-kids-thrive-in-a-digital-world-AAP-policy-explained.aspx" target="_blank" rel="noopener noreferrer">AAP media guidance</a>
-                        <a href="https://www.cdc.gov/nchs/products/databriefs/db513.htm" target="_blank" rel="noopener noreferrer">CDC teen screen-time data</a>
-                        <a href="https://newsnetwork.mayoclinic.org/discussion/mayo-clinic-q-and-a-4-health-benefits-to-cutting-back-screen-time/" target="_blank" rel="noopener noreferrer">Mayo Clinic screen-time tips</a>
-                    </div>
-                </div>
+            <section id="aboutPanel" class="panel about-panel">
+                <strong>Choose attention one piece at a time.</strong>
+                <p>
+                    Count limits make each new content choice visible. Time limits constrain total consumption. Human curation keeps search, subscriptions, saved videos, and history available without the recommendation feed.
+                </p>
+                <p>
+                    Strict mode is accountability friction, not tamper-proofing. Ask someone you trust to set and retain the PIN.
+                </p>
+                <p>
+                    The search-first presentation was inspired by
+                    <a href="https://github.com/ephraimduncan/minimal-youtube" target="_blank" rel="noopener noreferrer">Minimal YouTube</a>
+                    and
+                    <a href="https://github.com/lucharo/minimal-youtube" target="_blank" rel="noopener noreferrer">Luis's fork</a>.
+                </p>
             </section>
         </main>
 
+        <script src="./domain.js"></script>
         <script src="./popup.js"></script>
     </body>
 </html>

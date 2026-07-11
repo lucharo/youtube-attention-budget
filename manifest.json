@@ -1,8 +1,9 @@
 {
     "manifest_version": 3,
-    "name": "YouTube Daily Budget",
-    "version": "0.1.0",
-    "description": "Keep YouTube recognizable while replacing recommendations with search-first budgeting and a local watch ledger.",
+    "name": "Attention Budget for YouTube",
+    "version": "0.2.0",
+    "description": "Budget content choices and watch time while keeping deliberate YouTube paths available.",
+    "incognito": "spanning",
     "permissions": ["storage", "tabs"],
     "host_permissions": ["https://i.ytimg.com/*"],
     "content_security_policy": {
@@ -16,7 +17,7 @@
             "matches": ["https://*.youtube.com/*"],
             "exclude_matches": ["https://music.youtube.com/*"],
             "css": ["src/content.css"],
-            "js": ["src/content.js"],
+            "js": ["src/domain.js", "src/content.js"],
             "run_at": "document_idle"
         }
     ],
@@ -27,7 +28,7 @@
         }
     ],
     "action": {
-        "default_title": "YouTube Daily Budget",
+        "default_title": "Attention Budget for YouTube",
         "default_popup": "src/popup.html"
     }
 }

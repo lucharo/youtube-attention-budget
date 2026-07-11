@@ -1,21 +1,23 @@
 "use strict";
 
-const STORAGE_KEYS = {
-    settings: "ytBudgetSettings",
-    ledger: "ytBudgetLedger",
-};
+if (!globalThis.AttentionBudgetDomain && typeof importScripts === "function") {
+    importScripts(chrome.runtime.getURL("src/domain.js"));
+}
 
-const DEFAULT_SETTINGS = {
-    enabled: true,
-    dailyLimit: 10,
-    blockHome: true,
-    blockShorts: true,
-    limitLock: null,
-};
+const {
+    STORAGE_KEYS,
+    findExemptVideo,
+    getBudgetUsage,
+    getBudgetWindowEntries,
+    getThumbnailUrl,
+    isLimitLocked,
+    isWeakeningSettingsChange,
+    normalizeLedger,
+    normalizeSettings,
+} = globalThis.AttentionBudgetDomain;
 
-const LEDGER_LOCK_NAME = "yt-budget-ledger";
-const MAX_LEDGER_ENTRIES = 1000;
-const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
+const LEDGER_LOCK_NAME = "attention-budget-storage";
+const MAX_LEDGER_ENTRIES = 2000;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "close-current-tab") {
@@ -25,51 +27,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
     }
 
-    if (message.type === "add-media-to-ledger") {
-        runLedgerOperation(() => addMediaToLedger(message))
-            .then((result) => sendResponse({ ok: true, ...result }))
-            .catch((error) => sendResponse({ ok: false, error: String(error) }));
-        return true;
+    const operation = getMessageOperation(message);
+    if (!operation) {
+        return;
     }
 
-    if (message.type === "update-todays-entry") {
-        runLedgerOperation(() => updateTodaysEntry(message))
-            .then(() => sendResponse({ ok: true }))
-            .catch((error) => sendResponse({ ok: false, error: String(error) }));
-        return true;
-    }
-
-    if (message.type === "clear-today-ledger") {
-        runLedgerOperation(clearTodayLedger)
-            .then((cleared) => sendResponse({ ok: true, cleared }))
-            .catch((error) => sendResponse({ ok: false, error: String(error) }));
-        return true;
-    }
-
-    if (message.type === "enable-strict-mode") {
-        runLedgerOperation(() => enableStrictMode(message))
-            .then((result) => sendResponse({ ok: true, ...result }))
-            .catch((error) => sendResponse({ ok: false, error: String(error) }));
-        return true;
-    }
-
-    if (message.type === "save-settings") {
-        runLedgerOperation(() => saveSettings(message))
-            .then((result) => sendResponse({ ok: true, ...result }))
-            .catch((error) => sendResponse({ ok: false, error: String(error) }));
-        return true;
-    }
-
-    if (message.type === "increase-daily-limit") {
-        runLedgerOperation(() => increaseDailyLimit(message))
-            .then((result) => sendResponse({ ok: true, ...result }))
-            .catch((error) => sendResponse({ ok: false, error: String(error) }));
-        return true;
-    }
+    runStorageOperation(operation)
+        .then((result) => sendResponse({ ok: true, ...result }))
+        .catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
 });
 
-function runLedgerOperation(operation) {
-    if (navigator.locks?.request) {
+function getMessageOperation(message) {
+    const operations = {
+        "add-media-to-ledger": () => addMediaToLedger(message),
+        "update-entry": () => updateEntry(message),
+        "clear-active-window": () => clearActiveWindow(message),
+        "enable-strict-mode": () => enableStrictMode(message),
+        "disable-strict-mode": () => disableStrictMode(message),
+        "save-settings": () => saveSettings(message),
+        "add-exempt-video": () => addExemptVideo(message),
+        "remove-exempt-video": () => removeExemptVideo(message),
+        "verify-pin": () => verifyPinMessage(message),
+    };
+
+    return operations[message.type] || null;
+}
+
+function runStorageOperation(operation) {
+    if (globalThis.navigator?.locks?.request) {
         return navigator.locks.request(LEDGER_LOCK_NAME, operation);
     }
 
@@ -77,113 +63,134 @@ function runLedgerOperation(operation) {
 }
 
 async function addMediaToLedger(message) {
-    const media = message.media || {};
-    const pageUpdates = message.pageUpdates || {};
-    if (typeof media.videoId !== "string" || typeof media.type !== "string") {
-        return { added: false, budgetDate: todayKey() };
+    const media = normalizeMedia(message.media);
+    if (!media) {
+        return { added: false, reason: "invalid-media" };
     }
 
     const settings = await getSettings();
+    if (findExemptVideo(settings, media.videoId)) {
+        return { added: false, exempt: true };
+    }
+
     const ledger = await getLedger();
-    const budgetDate = todayKey();
-    const budgetWindowEntries = getBudgetWindowEntries(ledger);
-    const existingEntry = budgetWindowEntries.find(
+    const activeEntries = getBudgetWindowEntries(ledger);
+    const existingEntry = activeEntries.find(
         (entry) => entry.videoId === media.videoId,
     );
-
-    if (existingEntry) {
+    if (existingEntry && settings.rewatchPolicy === "once-per-window") {
         return {
             added: true,
-            budgetDate: existingEntry.budgetDate,
+            reused: true,
+            entryId: existingEntry.id,
+            usage: getBudgetUsage(settings, ledger),
         };
     }
 
-    if (isLimitLocked(settings) && budgetWindowEntries.length >= settings.dailyLimit) {
-        return {
-            added: false,
-            budgetDate,
-        };
+    const usage = getBudgetUsage(settings, ledger);
+    const shortBlocked = media.type === "short" && settings.blockShorts;
+    if (usage.exhausted || shortBlocked) {
+        const authorization = await authorizeOverride(settings, message);
+        if (!authorization.accepted) {
+            return {
+                added: false,
+                reason: authorization.reason,
+                usage,
+            };
+        }
     }
 
+    const page = message.pageUpdates || {};
+    const addedAt = new Date().toISOString();
     const entry = {
-        id: `${budgetDate}-${media.videoId}`,
+        id: createEntryId(media.videoId),
         videoId: media.videoId,
-        mediaType: pageUpdates.mediaType === "short" ? "short" : "video",
+        mediaType: media.type,
         title:
-            typeof pageUpdates.title === "string"
-                ? pageUpdates.title
+            typeof page.title === "string" && page.title.trim()
+                ? page.title.trim()
                 : "Untitled YouTube video",
         url:
-            typeof pageUpdates.url === "string"
-                ? pageUpdates.url
+            typeof page.url === "string" && page.url.trim()
+                ? page.url.trim()
                 : getMediaUrl(media),
         thumbnailUrl:
-            typeof pageUpdates.thumbnailUrl === "string"
-                ? pageUpdates.thumbnailUrl
+            typeof page.thumbnailUrl === "string" && page.thumbnailUrl.trim()
+                ? page.thumbnailUrl.trim()
                 : getThumbnailUrl(media.videoId),
-        budgetDate,
-        addedAt: new Date().toISOString(),
+        budgetDate: todayKey(),
+        addedAt,
         completedAt: null,
         durationSeconds: null,
         watchedSeconds: 0,
         watchTimeTracked: false,
         lastWatchedAt: null,
-        hashtags: Array.isArray(pageUpdates.hashtags) ? pageUpdates.hashtags : [],
+        hashtags: Array.isArray(page.hashtags) ? page.hashtags : [],
     };
 
-    await setLedger([...ledger, entry]);
+    const nextLedger = [...ledger, entry];
+    await setLedger(nextLedger);
     return {
         added: true,
-        budgetDate,
+        reused: false,
+        entryId: entry.id,
+        usage: getBudgetUsage(settings, nextLedger),
     };
 }
 
-async function updateTodaysEntry(message) {
+async function updateEntry(message) {
     if (
-        typeof message.videoId !== "string" ||
-        typeof message.budgetDate !== "string" ||
+        typeof message.entryId !== "string" ||
         !message.updates ||
         typeof message.updates !== "object"
     ) {
-        return;
+        return { updated: false, reason: "invalid-update" };
+    }
+
+    const ledger = await getLedger();
+    let updated = false;
+    const nextLedger = ledger.map((entry) => {
+        if (entry.id !== message.entryId) {
+            return entry;
+        }
+
+        updated = true;
+        const { watchedSecondsDelta, ...entryUpdates } = message.updates;
+        const nextEntry = { ...entry, ...entryUpdates };
+        const delta = Number(watchedSecondsDelta);
+        if (Number.isFinite(delta) && delta > 0) {
+            nextEntry.watchedSeconds =
+                Math.max(0, Number(entry.watchedSeconds) || 0) + delta;
+            nextEntry.watchTimeTracked = true;
+        }
+        return nextEntry;
+    });
+
+    if (updated) {
+        await setLedger(nextLedger);
+    }
+
+    const settings = await getSettings();
+    return {
+        updated,
+        usage: getBudgetUsage(settings, nextLedger),
+    };
+}
+
+async function clearActiveWindow(message) {
+    const settings = await getSettings();
+    const authorization = await authorizeWeakeningAction(settings, message.pin);
+    if (!authorization.accepted) {
+        return { cleared: false, reason: authorization.reason };
     }
 
     const ledger = await getLedger();
     await setLedger(
-        ledger.map((entry) => {
-            if (
-                entry.videoId !== message.videoId ||
-                entry.budgetDate !== message.budgetDate
-            ) {
-                return entry;
-            }
-
-            const { watchedSecondsDelta, ...entryUpdates } = message.updates;
-            const updatedEntry = {
-                ...entry,
-                ...entryUpdates,
-            };
-
-            const delta = Number(watchedSecondsDelta);
-            if (Number.isFinite(delta) && delta > 0) {
-                updatedEntry.watchedSeconds =
-                    Math.max(0, Number(entry.watchedSeconds) || 0) + delta;
-                updatedEntry.watchTimeTracked = true;
-            }
-
-            return updatedEntry;
-        }),
+        ledger.filter(
+            (entry) => !globalThis.AttentionBudgetDomain.isWithinBudgetWindow(entry),
+        ),
     );
-}
-
-async function clearTodayLedger() {
-    if (isLimitLocked(await getSettings())) {
-        return false;
-    }
-
-    const ledger = await getLedger();
-    await setLedger(ledger.filter((entry) => !isWithinBudgetWindow(entry)));
-    return true;
+    return { cleared: true };
 }
 
 async function enableStrictMode(message) {
@@ -197,83 +204,155 @@ async function enableStrictMode(message) {
         return { saved: false, reason: "already-active" };
     }
 
-    const nextSettings = {
-        ...currentSettings,
-        enabled: requestedSettings.enabled,
-        blockHome: requestedSettings.blockHome,
-        blockShorts: requestedSettings.blockShorts,
-        dailyLimit: requestedSettings.dailyLimit,
-        limitLock: requestedSettings.limitLock,
-    };
+    await setSettings(requestedSettings);
+    return { saved: true, settings: requestedSettings };
+}
 
-    await storageSet({ [STORAGE_KEYS.settings]: nextSettings });
+async function disableStrictMode(message) {
+    const currentSettings = await getSettings();
+    if (!isLimitLocked(currentSettings)) {
+        const nextSettings = { ...currentSettings, limitLock: null };
+        await setSettings(nextSettings);
+        return { saved: true, settings: nextSettings };
+    }
+
+    if (!(await verifyPin(String(message.pin || ""), currentSettings.limitLock))) {
+        return { saved: false, reason: "invalid-pin", settings: currentSettings };
+    }
+
+    const nextSettings = { ...currentSettings, limitLock: null };
+    await setSettings(nextSettings);
     return { saved: true, settings: nextSettings };
 }
 
 async function saveSettings(message) {
     const currentSettings = await getSettings();
     const updates =
-        message.updates && typeof message.updates === "object" ? message.updates : {};
-    const nextSettings = {
+        message.updates && typeof message.updates === "object"
+            ? message.updates
+            : {};
+    const nextSettings = normalizeSettings({
         ...currentSettings,
-        enabled:
-            typeof updates.enabled === "boolean"
-                ? updates.enabled
-                : currentSettings.enabled,
-        blockHome:
-            typeof updates.blockHome === "boolean"
-                ? updates.blockHome
-                : currentSettings.blockHome,
-        blockShorts:
-            typeof updates.blockShorts === "boolean"
-                ? updates.blockShorts
-                : currentSettings.blockShorts,
-        dailyLimit:
-            Object.prototype.hasOwnProperty.call(updates, "dailyLimit")
-                ? sanitizeDailyLimit(updates.dailyLimit)
-                : currentSettings.dailyLimit,
-    };
+        ...updates,
+        exemptVideos: currentSettings.exemptVideos,
+        limitLock: currentSettings.limitLock,
+    });
 
     if (
         isLimitLocked(currentSettings) &&
-        nextSettings.dailyLimit > currentSettings.dailyLimit
+        isWeakeningSettingsChange(currentSettings, nextSettings)
     ) {
-        return {
-            saved: false,
-            reason: "pin-required",
-            settings: currentSettings,
-        };
-    }
-
-    await storageSet({ [STORAGE_KEYS.settings]: nextSettings });
-    return { saved: true, settings: nextSettings };
-}
-
-async function increaseDailyLimit(message) {
-    const currentSettings = await getSettings();
-    const requestedLimit = sanitizeDailyLimit(message.dailyLimit);
-    if (requestedLimit <= currentSettings.dailyLimit) {
-        return { saved: false, reason: "not-increase", settings: currentSettings };
-    }
-
-    if (isLimitLocked(currentSettings)) {
-        const accepted = await verifyPin(String(message.pin || ""), currentSettings.limitLock);
-        if (!accepted) {
-            return { saved: false, reason: "invalid-pin", settings: currentSettings };
+        if (!message.pin) {
+            return {
+                saved: false,
+                reason: "pin-required",
+                settings: currentSettings,
+            };
+        }
+        if (!(await verifyPin(String(message.pin), currentSettings.limitLock))) {
+            return {
+                saved: false,
+                reason: "invalid-pin",
+                settings: currentSettings,
+            };
         }
     }
 
-    const nextSettings = {
-        ...currentSettings,
-        dailyLimit: requestedLimit,
-    };
-    await storageSet({ [STORAGE_KEYS.settings]: nextSettings });
+    await setSettings(nextSettings);
     return { saved: true, settings: nextSettings };
+}
+
+async function addExemptVideo(message) {
+    const video = normalizeExemptVideo(message.video);
+    if (!video) {
+        return { saved: false, reason: "invalid-video" };
+    }
+
+    const settings = await getSettings();
+    if (findExemptVideo(settings, video.videoId)) {
+        return { saved: true, settings };
+    }
+
+    const authorization = await authorizeWeakeningAction(settings, message.pin);
+    if (!authorization.accepted) {
+        return { saved: false, reason: authorization.reason, settings };
+    }
+
+    const nextSettings = normalizeSettings({
+        ...settings,
+        exemptVideos: [...settings.exemptVideos, video],
+    });
+    const ledger = await getLedger();
+    await setLedger(
+        ledger.map((entry) =>
+            entry.videoId === video.videoId &&
+            globalThis.AttentionBudgetDomain.isWithinBudgetWindow(entry)
+                ? { ...entry, budgetExempt: true }
+                : entry,
+        ),
+    );
+    await setSettings(nextSettings);
+    return { saved: true, settings: nextSettings };
+}
+
+async function removeExemptVideo(message) {
+    if (typeof message.videoId !== "string") {
+        return { saved: false, reason: "invalid-video" };
+    }
+
+    const settings = await getSettings();
+    const nextSettings = normalizeSettings({
+        ...settings,
+        exemptVideos: settings.exemptVideos.filter(
+            (video) => video.videoId !== message.videoId,
+        ),
+    });
+    await setSettings(nextSettings);
+    return { saved: true, settings: nextSettings };
+}
+
+async function verifyPinMessage(message) {
+    const settings = await getSettings();
+    if (!isLimitLocked(settings)) {
+        return { accepted: true };
+    }
+
+    return {
+        accepted: await verifyPin(String(message.pin || ""), settings.limitLock),
+    };
+}
+
+async function authorizeOverride(settings, message) {
+    if (!message.allowOverBudget) {
+        return { accepted: false, reason: "budget-reached" };
+    }
+
+    return authorizeWeakeningAction(settings, message.pin);
+}
+
+async function authorizeWeakeningAction(settings, pin) {
+    if (!isLimitLocked(settings)) {
+        return { accepted: true };
+    }
+
+    if (!pin) {
+        return { accepted: false, reason: "pin-required" };
+    }
+
+    if (!(await verifyPin(String(pin), settings.limitLock))) {
+        return { accepted: false, reason: "invalid-pin" };
+    }
+
+    return { accepted: true };
 }
 
 async function getSettings() {
     const data = await storageGet(STORAGE_KEYS.settings);
     return normalizeSettings(data[STORAGE_KEYS.settings]);
+}
+
+async function setSettings(settings) {
+    await storageSet({ [STORAGE_KEYS.settings]: normalizeSettings(settings) });
 }
 
 async function getLedger() {
@@ -295,65 +374,6 @@ function storageSet(values) {
     return new Promise((resolve) => chrome.storage.local.set(values, resolve));
 }
 
-function normalizeSettings(value) {
-    const source = value && typeof value === "object" ? value : {};
-
-    return {
-        enabled:
-            typeof source.enabled === "boolean"
-                ? source.enabled
-                : DEFAULT_SETTINGS.enabled,
-        dailyLimit: sanitizeDailyLimit(source.dailyLimit),
-        blockHome:
-            typeof source.blockHome === "boolean"
-                ? source.blockHome
-                : DEFAULT_SETTINGS.blockHome,
-        blockShorts:
-            typeof source.blockShorts === "boolean"
-                ? source.blockShorts
-                : DEFAULT_SETTINGS.blockShorts,
-        limitLock: normalizeLimitLock(source.limitLock),
-    };
-}
-
-function sanitizeDailyLimit(value) {
-    const numberValue = Number.parseInt(value, 10);
-    if (!Number.isFinite(numberValue) || numberValue < 1) {
-        return DEFAULT_SETTINGS.dailyLimit;
-    }
-
-    return Math.min(numberValue, 100);
-}
-
-function normalizeLimitLock(value) {
-    if (!value || typeof value !== "object") {
-        return DEFAULT_SETTINGS.limitLock;
-    }
-
-    if (
-        typeof value.salt !== "string" ||
-        typeof value.pinHash !== "string" ||
-        typeof value.lockedUntil !== "string"
-    ) {
-        return DEFAULT_SETTINGS.limitLock;
-    }
-
-    return {
-        salt: value.salt,
-        pinHash: value.pinHash,
-        lockedUntil: value.lockedUntil,
-        createdAt:
-            typeof value.createdAt === "string"
-                ? value.createdAt
-                : new Date().toISOString(),
-    };
-}
-
-function isLimitLocked(settings) {
-    const lockedUntil = Date.parse(settings.limitLock?.lockedUntil);
-    return Number.isFinite(lockedUntil) && lockedUntil > Date.now();
-}
-
 async function verifyPin(pin, limitLock) {
     if (!pin || !limitLock) {
         return false;
@@ -371,57 +391,54 @@ async function hashPin(pin, salt) {
         .join("");
 }
 
-function getBudgetWindowEntries(ledger) {
-    return ledger.filter(isWithinBudgetWindow);
-}
-
-function isWithinBudgetWindow(entry) {
-    const timestamp = Date.parse(entry.addedAt);
-    return Number.isFinite(timestamp) && Date.now() - timestamp <= BUDGET_WINDOW_MS;
-}
-
-function normalizeLedger(value) {
-    if (!Array.isArray(value)) {
-        return [];
+function normalizeMedia(value) {
+    if (!value || typeof value.videoId !== "string") {
+        return null;
     }
 
-    return value
-        .filter(
-            (entry) =>
-                entry &&
-                typeof entry.videoId === "string" &&
-                typeof entry.budgetDate === "string",
-        )
-        .map((entry) => ({
-            ...entry,
-            mediaType: entry.mediaType === "short" ? "short" : "video",
-            title: typeof entry.title === "string" ? entry.title : "Untitled YouTube video",
-            url:
-                typeof entry.url === "string"
-                    ? entry.url
-                    : `https://www.youtube.com/watch?v=${encodeURIComponent(entry.videoId)}`,
-            thumbnailUrl:
-                typeof entry.thumbnailUrl === "string"
-                    ? entry.thumbnailUrl
-                    : getThumbnailUrl(entry.videoId),
-            watchedSeconds: Number.isFinite(Number(entry.watchedSeconds))
-                ? Math.max(0, Number(entry.watchedSeconds))
-                : 0,
-            watchTimeTracked: entry.watchTimeTracked === true,
-            hashtags: Array.isArray(entry.hashtags) ? entry.hashtags : [],
-        }));
+    const videoId = value.videoId.trim();
+    if (!videoId) {
+        return null;
+    }
+
+    return {
+        videoId,
+        type: value.type === "short" ? "short" : "video",
+    };
+}
+
+function normalizeExemptVideo(value) {
+    if (!value || typeof value.videoId !== "string" || !value.videoId.trim()) {
+        return null;
+    }
+
+    const videoId = value.videoId.trim();
+    return {
+        videoId,
+        title:
+            typeof value.title === "string" && value.title.trim()
+                ? value.title.trim()
+                : "Exempt YouTube video",
+        url:
+            typeof value.url === "string" && value.url.trim()
+                ? value.url.trim()
+                : `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+        addedAt: new Date().toISOString(),
+    };
+}
+
+function createEntryId(videoId) {
+    const uniquePart =
+        typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    return `${uniquePart}-${videoId}`;
 }
 
 function getMediaUrl(media) {
-    if (media.type === "short") {
-        return `https://www.youtube.com/shorts/${encodeURIComponent(media.videoId)}`;
-    }
-
-    return `https://www.youtube.com/watch?v=${encodeURIComponent(media.videoId)}`;
-}
-
-function getThumbnailUrl(videoId) {
-    return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`;
+    return media.type === "short"
+        ? `https://www.youtube.com/shorts/${encodeURIComponent(media.videoId)}`
+        : `https://www.youtube.com/watch?v=${encodeURIComponent(media.videoId)}`;
 }
 
 function todayKey() {
