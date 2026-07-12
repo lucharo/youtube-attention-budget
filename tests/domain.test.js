@@ -534,12 +534,48 @@ describe("YouTube route identity", () => {
         });
     });
 
+    test("parses Shorts metadata for Shorts-specific enforcement", () => {
+        expect(
+            domain.parseYouTubeRoute(
+                "https://www.youtube.com/shorts/short-1?feature=share",
+            ),
+        ).toEqual({
+            key: "short:short-1",
+            pageType: "media",
+            media: {
+                key: "short:short-1",
+                type: "short",
+                videoId: "short-1",
+            },
+        });
+    });
+
+    test("returns no media for watch and Shorts routes without ids", () => {
+        expect(
+            [
+                "https://www.youtube.com/watch",
+                "https://www.youtube.com/shorts/",
+            ].map(domain.parseYouTubeRoute),
+        ).toEqual([
+            { key: "watch", pageType: "other", media: null },
+            { key: "shorts", pageType: "other", media: null },
+        ]);
+    });
+
+    test("returns an unknown non-media route for malformed URLs", () => {
+        expect(domain.parseYouTubeRoute("http://[")).toEqual({
+            key: "unknown",
+            pageType: "other",
+            media: null,
+        });
+    });
+
     test("treats timestamp playlist and fragment changes as the same video route", () => {
         expect(
             [
                 "https://www.youtube.com/watch?v=video-1",
                 "https://www.youtube.com/watch?v=video-1&t=90&list=PL123#chapter",
-            ].map(domain.getYouTubeRouteKey),
+            ].map((url) => domain.parseYouTubeRoute(url).key),
         ).toEqual(["watch:video-1", "watch:video-1"]);
     });
 
@@ -549,7 +585,7 @@ describe("YouTube route identity", () => {
                 "https://www.youtube.com/watch?v=video-1",
                 "https://www.youtube.com/watch?v=video-2",
                 "https://www.youtube.com/shorts/short-1?feature=share",
-            ].map(domain.getYouTubeRouteKey),
+            ].map((url) => domain.parseYouTubeRoute(url).key),
         ).toEqual(["watch:video-1", "watch:video-2", "short:short-1"]);
     });
 
@@ -559,7 +595,7 @@ describe("YouTube route identity", () => {
                 "https://www.youtube.com/",
                 "https://www.youtube.com/playlist?list=WL",
                 "https://www.youtube.com/feed/subscriptions",
-            ].map(domain.getYouTubeRouteKey),
+            ].map((url) => domain.parseYouTubeRoute(url).key),
         ).toEqual(["home", "watch-later", "/feed/subscriptions"]);
     });
 });
@@ -584,13 +620,6 @@ describe("route request coordination", () => {
         expect(
             domain.selectPendingRouteOptions(null, incoming, false),
         ).toEqual(incoming);
-    });
-
-    test("rejects stale generations", () => {
-        expect([
-            domain.isRouteRequestCurrent(3, 3),
-            domain.isRouteRequestCurrent(3, 2),
-        ]).toEqual([true, false]);
     });
 
     test("reuses a matching time prompt admission", () => {

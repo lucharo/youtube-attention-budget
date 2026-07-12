@@ -492,16 +492,8 @@ globalThis.AttentionBudgetDomain = (() => {
         };
     }
 
-    function getYouTubeRouteKey(urlValue) {
-        return parseYouTubeRoute(urlValue).key;
-    }
-
     function selectPendingRouteOptions(pending, incoming, isCancelling) {
         return isCancelling || !pending ? incoming : pending;
-    }
-
-    function isRouteRequestCurrent(currentGeneration, requestId) {
-        return currentGeneration === requestId;
     }
 
     function shouldReuseExistingAdmission(state, mediaKey, allowTrackedSession) {
@@ -532,7 +524,6 @@ globalThis.AttentionBudgetDomain = (() => {
         getBudgetWindowEntries,
         getRollingWatchedSeconds,
         getThumbnailUrl,
-        getYouTubeRouteKey,
         getWatchedSeconds,
         isLimitLocked,
         isWeakeningSettingsChange,
@@ -550,6 +541,5 @@ globalThis.AttentionBudgetDomain = (() => {
         selectPendingRouteOptions,
         shouldReuseExistingAdmission,
         sumWatchedSeconds,
-        isRouteRequestCurrent,
     };
 })();

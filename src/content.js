@@ -180,14 +180,14 @@ function handleRoute(options = {}) {
     return scheduleRouteRequest(routeOptions, options.cancelActivePrompt);
 }
 
-function scheduleRouteRequest(options, waitForCompletion) {
+function scheduleRouteRequest(options, isCancelling) {
     if (routeRunPromise) {
         pendingRouteOptions = BudgetDomain.selectPendingRouteOptions(
             pendingRouteOptions,
             options,
-            waitForCompletion,
+            isCancelling,
         );
-        return waitForCompletion ? routeRunPromise : Promise.resolve();
+        return isCancelling ? routeRunPromise : Promise.resolve();
     }
 
     routeRunPromise = runRouteRequests(options);
@@ -223,10 +223,7 @@ function shouldReuseExistingAdmission(media, allowTrackedSession) {
 }
 
 function isCurrentRouteRequest(options) {
-    return BudgetDomain.isRouteRequestCurrent(
-        routeGeneration,
-        options.routeRequestId,
-    );
+    return options.routeRequestId === routeGeneration;
 }
 
 function isCurrentMediaRoute(media, options) {
