@@ -516,3 +516,34 @@ describe("video exemptions", () => {
         ).toBe(false);
     });
 });
+
+describe("YouTube route identity", () => {
+    test("treats timestamp playlist and fragment changes as the same video route", () => {
+        expect(
+            [
+                "https://www.youtube.com/watch?v=video-1",
+                "https://www.youtube.com/watch?v=video-1&t=90&list=PL123#chapter",
+            ].map(domain.getYouTubeRouteKey),
+        ).toEqual(["watch:video-1", "watch:video-1"]);
+    });
+
+    test("distinguishes different videos and Shorts", () => {
+        expect(
+            [
+                "https://www.youtube.com/watch?v=video-1",
+                "https://www.youtube.com/watch?v=video-2",
+                "https://www.youtube.com/shorts/short-1?feature=share",
+            ].map(domain.getYouTubeRouteKey),
+        ).toEqual(["watch:video-1", "watch:video-2", "short:short-1"]);
+    });
+
+    test("identifies deliberate non-video destinations", () => {
+        expect(
+            [
+                "https://www.youtube.com/",
+                "https://www.youtube.com/playlist?list=WL",
+                "https://www.youtube.com/feed/subscriptions",
+            ].map(domain.getYouTubeRouteKey),
+        ).toEqual(["home", "watch-later", "/feed/subscriptions"]);
+    });
+});

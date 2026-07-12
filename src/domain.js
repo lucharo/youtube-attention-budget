@@ -435,6 +435,35 @@ globalThis.AttentionBudgetDomain = (() => {
         return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`;
     }
 
+    function getYouTubeRouteKey(urlValue) {
+        let url;
+        try {
+            url = new URL(String(urlValue), "https://www.youtube.com");
+        } catch {
+            return "unknown";
+        }
+
+        if (url.pathname === "/watch") {
+            const videoId = url.searchParams.get("v");
+            return videoId ? `watch:${videoId}` : "watch";
+        }
+        if (url.pathname.startsWith("/shorts/")) {
+            const videoId = url.pathname.split("/").filter(Boolean)[1];
+            return videoId ? `short:${videoId}` : "shorts";
+        }
+        if (url.pathname === "/") {
+            return "home";
+        }
+        if (
+            url.pathname === "/playlist" &&
+            url.searchParams.get("list") === "WL"
+        ) {
+            return "watch-later";
+        }
+
+        return `${url.pathname}${url.search}`;
+    }
+
     return {
         BUDGET_WINDOW_MS,
         DEFAULT_SETTINGS,
@@ -448,6 +477,7 @@ globalThis.AttentionBudgetDomain = (() => {
         getBudgetWindowEntries,
         getRollingWatchedSeconds,
         getThumbnailUrl,
+        getYouTubeRouteKey,
         getWatchedSeconds,
         isLimitLocked,
         isWeakeningSettingsChange,

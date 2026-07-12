@@ -9,11 +9,12 @@ const PROGRESS_SYNC_MS = 5000;
 const CONSENT_RETRY_MS = 1000;
 const PROMPT_CANCELLED = Symbol("yt-budget-prompt-cancelled");
 
-let currentUrl = window.location.href;
+let currentRouteKey = BudgetDomain.getYouTubeRouteKey(window.location.href);
 let currentMediaKey = null;
 let routeTimer = null;
-let routeQueue = Promise.resolve();
 let routeGeneration = 0;
+let routeRunPromise = null;
+let pendingRouteOptions = null;
 let watchLaterRetryTimer = null;
 let watchLaterObserver = null;
 let watchLaterRowsHost = null;
@@ -117,13 +118,10 @@ function installStorageWatcher() {
                 cancelActivePrompt: promptRequiresRefresh,
                 forceMediaRefresh: promptRequiresRefresh,
                 targetMediaKey: currentMedia?.key || null,
-                reuseExistingAdmission:
-                    (activePrompt?.reason === "time" &&
-                        activePrompt.mediaKey === currentMedia?.key) ||
-                    (mediaSettingsChanged &&
-                        !pendingPrompt &&
-                        Boolean(activeVideoTracker) &&
-                        currentMedia?.key === currentMediaKey),
+                reuseExistingAdmission: shouldReuseExistingAdmission(
+                    currentMedia,
+                    mediaSettingsChanged,
+                ),
             });
         }
     });
@@ -150,11 +148,12 @@ function installRouteWatcher() {
     }
 
     routeTimer = window.setInterval(async () => {
-        if (window.location.href === currentUrl) {
+        const nextRouteKey = BudgetDomain.getYouTubeRouteKey(window.location.href);
+        if (nextRouteKey === currentRouteKey) {
             return;
         }
 
-        currentUrl = window.location.href;
+        currentRouteKey = nextRouteKey;
         await handleRoute({ cancelActivePrompt: true });
     }, ROUTE_CHECK_MS);
 }
@@ -166,17 +165,60 @@ function handleRoute(options = {}) {
     ) {
         return Promise.resolve();
     }
+    const hadPrompt = Boolean(activePrompt || pendingPrompt);
     if (options.cancelActivePrompt) {
         routeGeneration += 1;
         activePrompt?.cancel();
     }
     const routeOptions = {
         ...options,
+        forceMediaRefresh:
+            options.forceMediaRefresh ||
+            (options.cancelActivePrompt && hadPrompt),
         routeRequestId: routeGeneration,
     };
-    const run = () => processRoute(routeOptions);
-    routeQueue = routeQueue.then(run, run);
-    return routeQueue;
+    return scheduleRouteRequest(routeOptions, options.cancelActivePrompt);
+}
+
+function scheduleRouteRequest(options, waitForCompletion) {
+    if (routeRunPromise) {
+        if (waitForCompletion || !pendingRouteOptions) {
+            pendingRouteOptions = options;
+        }
+        return waitForCompletion ? routeRunPromise : Promise.resolve();
+    }
+
+    routeRunPromise = runRouteRequests(options).finally(() => {
+        routeRunPromise = null;
+    });
+    return routeRunPromise;
+}
+
+async function runRouteRequests(initialOptions) {
+    let options = initialOptions;
+    while (options) {
+        pendingRouteOptions = null;
+        try {
+            await processRoute(options);
+        } catch (error) {
+            console.error("Attention Budget route failed.", error);
+        }
+        options = pendingRouteOptions;
+    }
+}
+
+function shouldReuseExistingAdmission(media, allowTrackedSession) {
+    if (!media) {
+        return false;
+    }
+
+    return (
+        (activePrompt?.reason === "time" && activePrompt.mediaKey === media.key) ||
+        (allowTrackedSession &&
+            !pendingPrompt &&
+            Boolean(activeVideoTracker) &&
+            media.key === currentMediaKey)
+    );
 }
 
 function isCurrentRouteRequest(options) {
@@ -749,12 +791,10 @@ function scheduleLockExpiry(settings) {
             cancelActivePrompt: true,
             forceMediaRefresh: true,
             targetMediaKey: getCurrentMedia()?.key || null,
-            reuseExistingAdmission:
-                (activePrompt?.reason === "time" &&
-                    activePrompt.mediaKey === getCurrentMedia()?.key) ||
-                (!pendingPrompt &&
-                    Boolean(activeVideoTracker) &&
-                    getCurrentMedia()?.key === currentMediaKey),
+            reuseExistingAdmission: shouldReuseExistingAdmission(
+                getCurrentMedia(),
+                true,
+            ),
         });
     }, Math.min(lockedUntil - Date.now() + 50, 2_147_483_647));
 }
