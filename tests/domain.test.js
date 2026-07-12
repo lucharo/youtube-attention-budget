@@ -518,6 +518,22 @@ describe("video exemptions", () => {
 });
 
 describe("YouTube route identity", () => {
+    test("parses media metadata from the same route identity", () => {
+        expect(
+            domain.parseYouTubeRoute(
+                "https://www.youtube.com/watch?v=video-1&t=90",
+            ),
+        ).toEqual({
+            key: "watch:video-1",
+            pageType: "media",
+            media: {
+                key: "watch:video-1",
+                type: "video",
+                videoId: "video-1",
+            },
+        });
+    });
+
     test("treats timestamp playlist and fragment changes as the same video route", () => {
         expect(
             [
@@ -545,5 +561,84 @@ describe("YouTube route identity", () => {
                 "https://www.youtube.com/feed/subscriptions",
             ].map(domain.getYouTubeRouteKey),
         ).toEqual(["home", "watch-later", "/feed/subscriptions"]);
+    });
+});
+
+describe("route request coordination", () => {
+    const pending = { routeRequestId: 1 };
+    const incoming = { routeRequestId: 2 };
+
+    test("lets a cancelling request replace pending work", () => {
+        expect(
+            domain.selectPendingRouteOptions(pending, incoming, true),
+        ).toEqual(incoming);
+    });
+
+    test("keeps the first pending non-cancelling request", () => {
+        expect(
+            domain.selectPendingRouteOptions(pending, incoming, false),
+        ).toEqual(pending);
+    });
+
+    test("uses an incoming non-cancelling request when none is pending", () => {
+        expect(
+            domain.selectPendingRouteOptions(null, incoming, false),
+        ).toEqual(incoming);
+    });
+
+    test("rejects stale generations", () => {
+        expect([
+            domain.isRouteRequestCurrent(3, 3),
+            domain.isRouteRequestCurrent(3, 2),
+        ]).toEqual([true, false]);
+    });
+
+    test("reuses a matching time prompt admission", () => {
+        expect(
+            domain.shouldReuseExistingAdmission(
+                {
+                    activePromptMediaKey: "watch:video-1",
+                    activePromptReason: "time",
+                    currentMediaKey: "watch:video-1",
+                    hasActiveVideoTracker: true,
+                    hasPendingPrompt: true,
+                },
+                "watch:video-1",
+                false,
+            ),
+        ).toBe(true);
+    });
+
+    test("reuses only the matching active tracked session", () => {
+        const state = {
+            activePromptMediaKey: null,
+            activePromptReason: null,
+            currentMediaKey: "watch:video-1",
+            hasActiveVideoTracker: true,
+            hasPendingPrompt: false,
+        };
+
+        expect([
+            domain.shouldReuseExistingAdmission(
+                state,
+                "watch:video-1",
+                true,
+            ),
+            domain.shouldReuseExistingAdmission(
+                state,
+                "watch:video-2",
+                true,
+            ),
+            domain.shouldReuseExistingAdmission(
+                { ...state, hasPendingPrompt: true },
+                "watch:video-1",
+                true,
+            ),
+            domain.shouldReuseExistingAdmission(
+                state,
+                "watch:video-1",
+                false,
+            ),
+        ]).toEqual([true, false, false, false]);
     });
 });

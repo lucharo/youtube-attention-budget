@@ -9,7 +9,7 @@ const PROGRESS_SYNC_MS = 5000;
 const CONSENT_RETRY_MS = 1000;
 const PROMPT_CANCELLED = Symbol("yt-budget-prompt-cancelled");
 
-let currentRouteKey = BudgetDomain.getYouTubeRouteKey(window.location.href);
+let currentRouteKey = getCurrentRoute().key;
 let currentMediaKey = null;
 let routeTimer = null;
 let routeGeneration = 0;
@@ -148,7 +148,7 @@ function installRouteWatcher() {
     }
 
     routeTimer = window.setInterval(async () => {
-        const nextRouteKey = BudgetDomain.getYouTubeRouteKey(window.location.href);
+        const nextRouteKey = getCurrentRoute().key;
         if (nextRouteKey === currentRouteKey) {
             return;
         }
@@ -182,15 +182,15 @@ function handleRoute(options = {}) {
 
 function scheduleRouteRequest(options, waitForCompletion) {
     if (routeRunPromise) {
-        if (waitForCompletion || !pendingRouteOptions) {
-            pendingRouteOptions = options;
-        }
+        pendingRouteOptions = BudgetDomain.selectPendingRouteOptions(
+            pendingRouteOptions,
+            options,
+            waitForCompletion,
+        );
         return waitForCompletion ? routeRunPromise : Promise.resolve();
     }
 
-    routeRunPromise = runRouteRequests(options).finally(() => {
-        routeRunPromise = null;
-    });
+    routeRunPromise = runRouteRequests(options);
     return routeRunPromise;
 }
 
@@ -205,24 +205,28 @@ async function runRouteRequests(initialOptions) {
         }
         options = pendingRouteOptions;
     }
+    routeRunPromise = null;
 }
 
 function shouldReuseExistingAdmission(media, allowTrackedSession) {
-    if (!media) {
-        return false;
-    }
-
-    return (
-        (activePrompt?.reason === "time" && activePrompt.mediaKey === media.key) ||
-        (allowTrackedSession &&
-            !pendingPrompt &&
-            Boolean(activeVideoTracker) &&
-            media.key === currentMediaKey)
+    return BudgetDomain.shouldReuseExistingAdmission(
+        {
+            activePromptMediaKey: activePrompt?.mediaKey || null,
+            activePromptReason: activePrompt?.reason || null,
+            currentMediaKey,
+            hasActiveVideoTracker: Boolean(activeVideoTracker),
+            hasPendingPrompt: Boolean(pendingPrompt),
+        },
+        media?.key || null,
+        allowTrackedSession,
     );
 }
 
 function isCurrentRouteRequest(options) {
-    return options.routeRequestId === routeGeneration;
+    return BudgetDomain.isRouteRequestCurrent(
+        routeGeneration,
+        options.routeRequestId,
+    );
 }
 
 function isCurrentMediaRoute(media, options) {
@@ -1515,20 +1519,11 @@ function resumePromptPausedMedia(media) {
 }
 
 function isHomePage() {
-    return window.location.pathname === "/";
-}
-
-function isWatchPage() {
-    return window.location.pathname === "/watch";
-}
-
-function isShortsPage() {
-    return window.location.pathname.startsWith("/shorts/");
+    return getCurrentRoute().pageType === "home";
 }
 
 function isWatchLaterPage() {
-    const params = new URLSearchParams(window.location.search);
-    return window.location.pathname === "/playlist" && params.get("list") === "WL";
+    return getCurrentRoute().pageType === "watch-later";
 }
 
 function hasYouTubeConsentScreen() {
@@ -1563,33 +1558,11 @@ function hasYouTubeConsentScreen() {
 }
 
 function getCurrentMedia() {
-    if (isWatchPage()) {
-        const videoId = new URLSearchParams(window.location.search).get("v");
-        if (!videoId) {
-            return null;
-        }
+    return getCurrentRoute().media;
+}
 
-        return {
-            key: `watch:${videoId}`,
-            type: "video",
-            videoId,
-        };
-    }
-
-    if (isShortsPage()) {
-        const videoId = window.location.pathname.split("/").filter(Boolean)[1];
-        if (!videoId) {
-            return null;
-        }
-
-        return {
-            key: `short:${videoId}`,
-            type: "short",
-            videoId,
-        };
-    }
-
-    return null;
+function getCurrentRoute() {
+    return BudgetDomain.parseYouTubeRoute(window.location.href);
 }
 
 function getEntryPageUpdates(media) {

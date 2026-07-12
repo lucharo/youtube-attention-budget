@@ -435,33 +435,88 @@ globalThis.AttentionBudgetDomain = (() => {
         return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`;
     }
 
-    function getYouTubeRouteKey(urlValue) {
+    function parseYouTubeRoute(urlValue) {
         let url;
         try {
             url = new URL(String(urlValue), "https://www.youtube.com");
         } catch {
-            return "unknown";
+            return { key: "unknown", pageType: "other", media: null };
         }
 
         if (url.pathname === "/watch") {
             const videoId = url.searchParams.get("v");
-            return videoId ? `watch:${videoId}` : "watch";
+            return videoId
+                ? {
+                      key: `watch:${videoId}`,
+                      pageType: "media",
+                      media: {
+                          key: `watch:${videoId}`,
+                          type: "video",
+                          videoId,
+                      },
+                  }
+                : { key: "watch", pageType: "other", media: null };
         }
         if (url.pathname.startsWith("/shorts/")) {
             const videoId = url.pathname.split("/").filter(Boolean)[1];
-            return videoId ? `short:${videoId}` : "shorts";
+            return videoId
+                ? {
+                      key: `short:${videoId}`,
+                      pageType: "media",
+                      media: {
+                          key: `short:${videoId}`,
+                          type: "short",
+                          videoId,
+                      },
+                  }
+                : { key: "shorts", pageType: "other", media: null };
         }
         if (url.pathname === "/") {
-            return "home";
+            return { key: "home", pageType: "home", media: null };
         }
         if (
             url.pathname === "/playlist" &&
             url.searchParams.get("list") === "WL"
         ) {
-            return "watch-later";
+            return {
+                key: "watch-later",
+                pageType: "watch-later",
+                media: null,
+            };
         }
 
-        return `${url.pathname}${url.search}`;
+        return {
+            key: `${url.pathname}${url.search}`,
+            pageType: "other",
+            media: null,
+        };
+    }
+
+    function getYouTubeRouteKey(urlValue) {
+        return parseYouTubeRoute(urlValue).key;
+    }
+
+    function selectPendingRouteOptions(pending, incoming, isCancelling) {
+        return isCancelling || !pending ? incoming : pending;
+    }
+
+    function isRouteRequestCurrent(currentGeneration, requestId) {
+        return currentGeneration === requestId;
+    }
+
+    function shouldReuseExistingAdmission(state, mediaKey, allowTrackedSession) {
+        if (!mediaKey) {
+            return false;
+        }
+
+        return (
+            (state.activePromptReason === "time" &&
+                state.activePromptMediaKey === mediaKey) ||
+            (allowTrackedSession &&
+                !state.hasPendingPrompt &&
+                state.hasActiveVideoTracker &&
+                state.currentMediaKey === mediaKey)
+        );
     }
 
     return {
@@ -487,10 +542,14 @@ globalThis.AttentionBudgetDomain = (() => {
         normalizeLedger,
         normalizeLimitLock,
         normalizeSettings,
+        parseYouTubeRoute,
         pruneLedgerWatchEvents,
         sanitizeCountLimit,
         sanitizeTimeLimitMinutes,
         setActiveEntriesBudgetExempt,
+        selectPendingRouteOptions,
+        shouldReuseExistingAdmission,
         sumWatchedSeconds,
+        isRouteRequestCurrent,
     };
 })();
