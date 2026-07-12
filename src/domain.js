@@ -496,6 +496,13 @@ globalThis.AttentionBudgetDomain = (() => {
         return isCancelling || !pending ? incoming : pending;
     }
 
+    function shouldForceMediaRefresh(options, hadPrompt) {
+        return Boolean(
+            options.forceMediaRefresh ||
+                (options.cancelActivePrompt && hadPrompt),
+        );
+    }
+
     function shouldReuseExistingAdmission(state, mediaKey, allowTrackedSession) {
         if (!mediaKey) {
             return false;
@@ -539,6 +546,7 @@ globalThis.AttentionBudgetDomain = (() => {
         sanitizeTimeLimitMinutes,
         setActiveEntriesBudgetExempt,
         selectPendingRouteOptions,
+        shouldForceMediaRefresh,
         shouldReuseExistingAdmission,
         sumWatchedSeconds,
     };

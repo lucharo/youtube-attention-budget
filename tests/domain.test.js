@@ -555,7 +555,7 @@ describe("YouTube route identity", () => {
             [
                 "https://www.youtube.com/watch",
                 "https://www.youtube.com/shorts/",
-            ].map(domain.parseYouTubeRoute),
+            ].map((url) => domain.parseYouTubeRoute(url)),
         ).toEqual([
             { key: "watch", pageType: "other", media: null },
             { key: "shorts", pageType: "other", media: null },
@@ -622,6 +622,33 @@ describe("route request coordination", () => {
         ).toEqual(incoming);
     });
 
+    test("preserves an explicit media refresh", () => {
+        expect(
+            domain.shouldForceMediaRefresh(
+                { cancelActivePrompt: false, forceMediaRefresh: true },
+                false,
+            ),
+        ).toBe(true);
+    });
+
+    test("forces a refresh when cancellation removes a prompt", () => {
+        expect(
+            domain.shouldForceMediaRefresh(
+                { cancelActivePrompt: true, forceMediaRefresh: false },
+                true,
+            ),
+        ).toBe(true);
+    });
+
+    test("does not refresh a prompt-free cancelling route", () => {
+        expect(
+            domain.shouldForceMediaRefresh(
+                { cancelActivePrompt: true, forceMediaRefresh: false },
+                false,
+            ),
+        ).toBe(false);
+    });
+
     test("reuses a matching time prompt admission", () => {
         expect(
             domain.shouldReuseExistingAdmission(
@@ -669,5 +696,21 @@ describe("route request coordination", () => {
                 false,
             ),
         ]).toEqual([true, false, false, false]);
+    });
+
+    test("does not reuse an admission without a media key", () => {
+        expect(
+            domain.shouldReuseExistingAdmission(
+                {
+                    activePromptMediaKey: null,
+                    activePromptReason: null,
+                    currentMediaKey: null,
+                    hasActiveVideoTracker: true,
+                    hasPendingPrompt: false,
+                },
+                null,
+                true,
+            ),
+        ).toBe(false);
     });
 });

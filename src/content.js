@@ -172,9 +172,10 @@ function handleRoute(options = {}) {
     }
     const routeOptions = {
         ...options,
-        forceMediaRefresh:
-            options.forceMediaRefresh ||
-            (options.cancelActivePrompt && hadPrompt),
+        forceMediaRefresh: BudgetDomain.shouldForceMediaRefresh(
+            options,
+            hadPrompt,
+        ),
         routeRequestId: routeGeneration,
     };
     return scheduleRouteRequest(routeOptions, options.cancelActivePrompt);
