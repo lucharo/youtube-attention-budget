@@ -12,6 +12,8 @@ const PROMPT_CANCELLED = Symbol("yt-budget-prompt-cancelled");
 let currentUrl = window.location.href;
 let currentMediaKey = null;
 let routeTimer = null;
+let routeQueue = Promise.resolve();
+let routeGeneration = 0;
 let watchLaterRetryTimer = null;
 let watchLaterObserver = null;
 let watchLaterRowsHost = null;
@@ -107,9 +109,21 @@ function installStorageWatcher() {
                     (!currentMedia || isHomePage() || isWatchLaterPage())));
         const settingsChanged = Boolean(settingsChange);
         if (settingsChanged || shouldHandleLedgerChange) {
+            const promptRequiresRefresh =
+                mediaSettingsChanged ||
+                currentEntryWasRemoved ||
+                promptUsageDecreased;
             await handleRoute({
-                forceMediaRefresh: mediaSettingsChanged || currentEntryWasRemoved,
-                reuseExistingAdmission: activePrompt?.reason === "time",
+                cancelActivePrompt: promptRequiresRefresh,
+                forceMediaRefresh: promptRequiresRefresh,
+                targetMediaKey: currentMedia?.key || null,
+                reuseExistingAdmission:
+                    (activePrompt?.reason === "time" &&
+                        activePrompt.mediaKey === currentMedia?.key) ||
+                    (mediaSettingsChanged &&
+                        !pendingPrompt &&
+                        Boolean(activeVideoTracker) &&
+                        currentMedia?.key === currentMediaKey),
             });
         }
     });
@@ -123,6 +137,7 @@ function didMediaEnforcementSettingsChange(previous, next, media) {
         previous.countLimit !== next.countLimit ||
         previous.timeLimitMinutes !== next.timeLimitMinutes ||
         previous.rewatchPolicy !== next.rewatchPolicy ||
+        isLimitLocked(previous) !== isLimitLocked(next) ||
         (media.type === "short" && previous.blockShorts !== next.blockShorts) ||
         Boolean(BudgetDomain.findExemptVideo(previous, media.videoId)) !==
             Boolean(BudgetDomain.findExemptVideo(next, media.videoId))
@@ -140,12 +155,45 @@ function installRouteWatcher() {
         }
 
         currentUrl = window.location.href;
-        await handleRoute();
+        await handleRoute({ cancelActivePrompt: true });
     }, ROUTE_CHECK_MS);
 }
 
-async function handleRoute(options = {}) {
+function handleRoute(options = {}) {
+    if (
+        options.targetMediaKey &&
+        getCurrentMedia()?.key !== options.targetMediaKey
+    ) {
+        return Promise.resolve();
+    }
+    if (options.cancelActivePrompt) {
+        routeGeneration += 1;
+        activePrompt?.cancel();
+    }
+    const routeOptions = {
+        ...options,
+        routeRequestId: routeGeneration,
+    };
+    const run = () => processRoute(routeOptions);
+    routeQueue = routeQueue.then(run, run);
+    return routeQueue;
+}
+
+function isCurrentRouteRequest(options) {
+    return options.routeRequestId === routeGeneration;
+}
+
+function isCurrentMediaRoute(media, options) {
+    return (
+        isCurrentRouteRequest(options) && getCurrentMedia()?.key === media.key
+    );
+}
+
+async function processRoute(options = {}) {
     const settings = await getSettings();
+    if (!isCurrentRouteRequest(options)) {
+        return;
+    }
 
     if (!settings.enabled) {
         const media = getCurrentMedia();
@@ -157,6 +205,9 @@ async function handleRoute(options = {}) {
         removePrompt();
         removeWatchLaterTools();
         await stopVideoTracking(true);
+        if (!isCurrentRouteRequest(options)) {
+            return;
+        }
         currentMediaKey = null;
         return;
     }
@@ -166,6 +217,9 @@ async function handleRoute(options = {}) {
         removePrompt();
         removeWatchLaterTools();
         await stopVideoTracking(true);
+        if (!isCurrentRouteRequest(options)) {
+            return;
+        }
         currentMediaKey = null;
         scheduleConsentRetry();
         return;
@@ -176,6 +230,9 @@ async function handleRoute(options = {}) {
     if (isHomePage() && settings.humanCuration) {
         removePrompt();
         await stopVideoTracking(true);
+        if (!isCurrentRouteRequest(options)) {
+            return;
+        }
         currentMediaKey = null;
         removeWatchLaterTools();
         await renderHomeGate(settings);
@@ -187,6 +244,9 @@ async function handleRoute(options = {}) {
     if (isWatchLaterPage()) {
         removePrompt();
         await stopVideoTracking(true);
+        if (!isCurrentRouteRequest(options)) {
+            return;
+        }
         currentMediaKey = null;
         await renderWatchLaterTools(settings);
         return;
@@ -196,21 +256,32 @@ async function handleRoute(options = {}) {
 
     const media = getCurrentMedia();
     if (media) {
-        await handleMediaPage(media, settings, options);
+        const mediaOptions =
+            options.targetMediaKey && options.targetMediaKey !== media.key
+                ? {
+                      ...options,
+                      forceMediaRefresh: false,
+                      reuseExistingAdmission: false,
+                  }
+                : options;
+        await handleMediaPage(media, settings, mediaOptions);
         return;
     }
 
     await stopVideoTracking(true);
+    if (!isCurrentRouteRequest(options)) {
+        return;
+    }
     removePrompt();
     currentMediaKey = null;
 }
 
 async function handleMediaPage(media, settings, options = {}) {
-    if (getCurrentMedia()?.key !== media.key) {
+    if (!isCurrentMediaRoute(media, options)) {
         return;
     }
 
-    if (media.key === currentMediaKey && !pendingPrompt && !options.forceMediaRefresh) {
+    if (media.key === currentMediaKey && !options.forceMediaRefresh) {
         return;
     }
 
@@ -219,20 +290,20 @@ async function handleMediaPage(media, settings, options = {}) {
         removePrompt();
         await stopVideoTracking(true);
     }
-    if (getCurrentMedia()?.key !== media.key) {
+    if (!isCurrentMediaRoute(media, options)) {
         return;
     }
     currentMediaKey = media.key;
 
     const ledger = await getLedger();
-    if (!isCurrentMedia(media)) {
+    if (!isCurrentMediaRoute(media, options)) {
         return;
     }
 
     if (BudgetDomain.findExemptVideo(settings, media.videoId)) {
         removePrompt();
         await stopVideoTracking(true);
-        if (!isCurrentMedia(media)) {
+        if (!isCurrentMediaRoute(media, options)) {
             return;
         }
         resumePromptPausedMedia(media);
@@ -248,7 +319,7 @@ async function handleMediaPage(media, settings, options = {}) {
     if (!budgetEnabled && !blockedShort) {
         removePrompt();
         await stopVideoTracking(true);
-        if (!isCurrentMedia(media)) {
+        if (!isCurrentMediaRoute(media, options)) {
             return;
         }
         resumePromptPausedMedia(media);
@@ -265,7 +336,7 @@ async function handleMediaPage(media, settings, options = {}) {
             existingEntry.id,
             mergeEntryPageUpdates(existingEntry, getEntryPageUpdates(media)),
         );
-        if (!isCurrentMedia(media)) {
+        if (!isCurrentMediaRoute(media, options)) {
             return;
         }
 
@@ -278,7 +349,10 @@ async function handleMediaPage(media, settings, options = {}) {
                 settings,
                 reason: "time",
             });
-            if (decision === PROMPT_CANCELLED || !isCurrentMedia(media)) {
+            if (
+                decision === PROMPT_CANCELLED ||
+                !isCurrentMediaRoute(media, options)
+            ) {
                 return;
             }
             if (!decision.accepted) {
@@ -294,7 +368,7 @@ async function handleMediaPage(media, settings, options = {}) {
             addedAt: existingEntry.addedAt,
             timeOverrideGranted,
         });
-        if (!isCurrentMedia(media)) {
+        if (!isCurrentMediaRoute(media, options)) {
             return;
         }
         resumePromptPausedMedia(media);
@@ -303,7 +377,7 @@ async function handleMediaPage(media, settings, options = {}) {
 
     if (options.forceMediaRefresh) {
         await stopVideoTracking(true);
-        if (!isCurrentMedia(media)) {
+        if (!isCurrentMediaRoute(media, options)) {
             return;
         }
     }
@@ -321,13 +395,13 @@ async function handleMediaPage(media, settings, options = {}) {
         return;
     }
 
-    if (!isCurrentMedia(media)) {
+    if (!isCurrentMediaRoute(media, options)) {
         return;
     }
 
     if (decision.exempt) {
         const exemption = await addExemptVideo(media, decision.pin);
-        if (!isCurrentMedia(media)) {
+        if (!isCurrentMediaRoute(media, options)) {
             return;
         }
         if (exemption?.saved) {
@@ -342,6 +416,7 @@ async function handleMediaPage(media, settings, options = {}) {
                 exemption?.error,
             ),
             (options.retryAttempt || 0) + 1,
+            options.routeRequestId,
         );
         return;
     }
@@ -357,7 +432,7 @@ async function handleMediaPage(media, settings, options = {}) {
             usage.exhausted || (media.type === "short" && settings.blockShorts),
         pin: decision.pin,
     });
-    if (!isCurrentMedia(media)) {
+    if (!isCurrentMediaRoute(media, options)) {
         return;
     }
 
@@ -374,6 +449,7 @@ async function handleMediaPage(media, settings, options = {}) {
                 addResult?.error,
             ),
             (options.retryAttempt || 0) + 1,
+            options.routeRequestId,
         );
         return;
     }
@@ -382,7 +458,7 @@ async function handleMediaPage(media, settings, options = {}) {
         addedAt: addResult.addedAt,
         timeOverrideGranted: usage.timeReached,
     });
-    if (!isCurrentMedia(media)) {
+    if (!isCurrentMediaRoute(media, options)) {
         return;
     }
     resumePromptPausedMedia(media);
@@ -669,7 +745,17 @@ function scheduleLockExpiry(settings) {
 
     lockExpiryTimer = window.setTimeout(async () => {
         applyRuntimeSettings(await getSettings());
-        await handleRoute();
+        await handleRoute({
+            cancelActivePrompt: true,
+            forceMediaRefresh: true,
+            targetMediaKey: getCurrentMedia()?.key || null,
+            reuseExistingAdmission:
+                (activePrompt?.reason === "time" &&
+                    activePrompt.mediaKey === getCurrentMedia()?.key) ||
+                (!pendingPrompt &&
+                    Boolean(activeVideoTracker) &&
+                    getCurrentMedia()?.key === currentMediaKey),
+        });
     }, Math.min(lockedUntil - Date.now() + 50, 2_147_483_647));
 }
 
@@ -804,8 +890,14 @@ async function addExemptVideo(media, pin = "") {
     });
 }
 
-async function reopenAdmissionPrompt(media, promptError, retryAttempt) {
-    if (!isCurrentMedia(media)) {
+async function reopenAdmissionPrompt(
+    media,
+    promptError,
+    retryAttempt,
+    routeRequestId,
+) {
+    const routeOptions = { routeRequestId };
+    if (!isCurrentMediaRoute(media, routeOptions)) {
         return;
     }
     if (retryAttempt > 3) {
@@ -814,13 +906,14 @@ async function reopenAdmissionPrompt(media, promptError, retryAttempt) {
     }
 
     const settings = await getSettings();
-    if (!isCurrentMedia(media)) {
+    if (!isCurrentMediaRoute(media, routeOptions)) {
         return;
     }
     await handleMediaPage(media, settings, {
         forceMediaRefresh: true,
         promptError,
         retryAttempt,
+        routeRequestId,
     });
 }
 
@@ -948,7 +1041,12 @@ async function trackVideoProgress(media, entryId, options = {}) {
                     isTrackingCurrentMedia(media, video)
                 ) {
                     window.setTimeout(
-                        () => handleRoute({ forceMediaRefresh: true }),
+                        () =>
+                            handleRoute({
+                                cancelActivePrompt: true,
+                                forceMediaRefresh: true,
+                                targetMediaKey: media.key,
+                            }),
                         0,
                     );
                 }
@@ -1111,17 +1209,11 @@ async function trackVideoProgress(media, entryId, options = {}) {
                     return;
                 }
 
-                pauseForBudgetPrompt(media);
-                await stopVideoTracking(true);
-                if (!isCurrentMedia(media)) {
-                    return;
-                }
-
-                const settings = await getSettings();
-                if (!isCurrentMedia(media)) {
-                    return;
-                }
-                await handleMediaPage(media, settings, { forceMediaRefresh: true });
+                await handleRoute({
+                    cancelActivePrompt: true,
+                    forceMediaRefresh: true,
+                    targetMediaKey: media.key,
+                });
             }, expiryDelay + 50);
         }
 
@@ -1244,6 +1336,7 @@ function showVideoPrompt({ media, usage, settings, reason, errorMessage = "" }) 
 
         activePrompt = {
             element: promptElement,
+            mediaKey: media.key,
             reason,
             cancel: () => finish(PROMPT_CANCELLED),
         };
