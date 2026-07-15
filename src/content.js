@@ -1000,6 +1000,7 @@ async function trackVideoProgress(media, entryId, options = {}) {
         let completionPending = false;
         let completionRetryTimer = null;
         let completionRetryCount = 0;
+        let completionRetryExhausted = false;
         let detached = false;
         let syncTimer = null;
         let expiryTimer = null;
@@ -1151,7 +1152,8 @@ async function trackVideoProgress(media, entryId, options = {}) {
                 trackerGeneration !== videoTrackerGeneration ||
                 completed ||
                 completionPending ||
-                completionRetryTimer
+                completionRetryTimer ||
+                completionRetryExhausted
             ) {
                 return;
             }
@@ -1169,10 +1171,15 @@ async function trackVideoProgress(media, entryId, options = {}) {
                 !detached &&
                 trackerGeneration === videoTrackerGeneration &&
                 !completed &&
-                isTrackingCurrentMedia(media, video) &&
-                completionRetryCount < 3
+                isTrackingCurrentMedia(media, video)
             ) {
-                const retryDelay = 1000 * 2 ** completionRetryCount;
+                const retryDelay = BudgetDomain.getCompletionRetryDelay(
+                    completionRetryCount,
+                );
+                if (retryDelay === null) {
+                    completionRetryExhausted = true;
+                    return;
+                }
                 completionRetryCount += 1;
                 completionRetryTimer = window.setTimeout(() => {
                     completionRetryTimer = null;

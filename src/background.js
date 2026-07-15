@@ -337,11 +337,7 @@ async function removeExemptVideo(message) {
     const ledger = await getLedger();
     await setSettingsAndLedger(
         nextSettings,
-        ledger.map((entry) =>
-            entry.videoId === message.videoId
-                ? { ...entry, budgetExempt: false }
-                : entry,
-        ),
+        setActiveEntriesBudgetExempt(ledger, message.videoId, false),
     );
     return { saved: true, settings: nextSettings };
 }

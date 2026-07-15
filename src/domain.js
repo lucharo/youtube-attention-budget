@@ -2,6 +2,7 @@
 
 globalThis.AttentionBudgetDomain = (() => {
     const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000;
+    const COMPLETION_RETRY_LIMIT = 3;
     const STORAGE_KEYS = {
         settings: "ytBudgetSettings",
         ledger: "ytBudgetLedger",
@@ -80,6 +81,18 @@ globalThis.AttentionBudgetDomain = (() => {
         }
 
         return Math.min(numberValue, 1440);
+    }
+
+    function getCompletionRetryDelay(retryCount) {
+        if (
+            !Number.isInteger(retryCount) ||
+            retryCount < 0 ||
+            retryCount >= COMPLETION_RETRY_LIMIT
+        ) {
+            return null;
+        }
+
+        return 1000 * 2 ** retryCount;
     }
 
     function normalizeLimitLock(value) {
@@ -526,6 +539,7 @@ globalThis.AttentionBudgetDomain = (() => {
         clearActiveBudgetWindow,
         findExemptVideo,
         formatDuration,
+        getCompletionRetryDelay,
         getBudgetWindowExpiryDelay,
         getBudgetUsage,
         getBudgetWindowEntries,

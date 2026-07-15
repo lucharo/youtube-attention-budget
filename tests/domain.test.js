@@ -34,6 +34,18 @@ describe("normalizeSettings", () => {
     });
 });
 
+describe("completion retry policy", () => {
+    test("stops scheduling retries after the third failed retry", () => {
+        expect([0, 1, 2, 3].map(domain.getCompletionRetryDelay)).toEqual([
+            1000,
+            2000,
+            4000,
+            null,
+        ]);
+        expect(domain.getCompletionRetryDelay(-1)).toBeNull();
+    });
+});
+
 describe("getBudgetUsage", () => {
     test("exhausts an enabled count budget", () => {
         expect(
