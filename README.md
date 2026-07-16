@@ -22,9 +22,13 @@ When upgrading from versions that did not timestamp watch increments, historical
 Requirements: [Bun](https://bun.sh/), the `zip` CLI, and a Chromium- or Firefox-based browser.
 
 ```bash
-bun test
-bun run build
+bun install --frozen-lockfile
+bun run release:check
 ```
+
+`release:check` runs the tests, builds both targets, lints Firefox with warnings as
+errors, verifies package and manifest versions, checks both ZIP archives, validates
+the GitHub Actions YAML, and requires all store assets at their exact dimensions.
 
 Build outputs:
 
@@ -44,6 +48,12 @@ Strict mode is an accountability tool, not a security boundary. Ask someone you 
 ## Privacy
 
 All settings and attention history remain in local extension storage. See [PRIVACY.md](./PRIVACY.md).
+
+## Release
+
+The controlled Chrome Web Store and Firefox Add-ons process is documented in
+[store/launch.md](./store/launch.md). Tagging a version builds a GitHub release;
+store submission remains a separate manual, environment-protected workflow.
 
 ## Inspiration
 

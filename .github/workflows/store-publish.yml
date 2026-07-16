@@ -1,0 +1,205 @@
+name: Store submission
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and submit
+        required: true
+        type: string
+      target:
+        description: Store target
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - chrome
+          - firefox
+      mode:
+        description: Build only or submit to store review
+        required: true
+        default: build-only
+        type: choice
+        options:
+          - build-only
+          - submit
+      confirm_version:
+        description: Exact version, required when mode is submit
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-submission-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run release:check
+      - name: Verify tag and explicit submission confirmation
+        id: version
+        env:
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          VERSION=$(bun -p 'require("./package.json").version')
+          test "$TAG" = "v$VERSION"
+          if [ "$MODE" = "submit" ]; then
+            test "$CONFIRM_VERSION" = "$VERSION"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-build-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  chrome:
+    if: inputs.mode == 'submit' && (inputs.target == 'both' || inputs.target == 'chrome')
+    needs: build
+    runs-on: ubuntu-latest
+    environment: browser-stores
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-build-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Obtain Chrome Web Store access token
+        id: chrome-auth
+        env:
+          CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --data-urlencode "client_id=$CLIENT_ID" \
+            --data-urlencode "client_secret=$CLIENT_SECRET" \
+            --data-urlencode "refresh_token=$REFRESH_TOKEN" \
+            --data-urlencode "grant_type=refresh_token" \
+            https://oauth2.googleapis.com/token)
+          TOKEN=$(jq -er '.access_token' <<< "$RESPONSE")
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+      - name: Reject duplicate Chrome versions
+        env:
+          EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+          PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          TOKEN: ${{ steps.chrome-auth.outputs.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $TOKEN" \
+            "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
+            > chrome-status.json
+          jq -e --arg version "$VERSION" '
+            [
+              .publishedItemRevisionStatus.distributionChannels[]?.crxVersion,
+              .submittedItemRevisionStatus.distributionChannels[]?.crxVersion
+            ] | index($version) | not
+          ' chrome-status.json
+      - name: Upload Chrome package
+        id: chrome-upload
+        env:
+          EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+          PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          TOKEN: ${{ steps.chrome-auth.outputs.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          ZIP="dist/attention-budget-for-youtube-$VERSION-chrome.zip"
+          curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $TOKEN" \
+            -X POST \
+            -T "$ZIP" \
+            "https://chromewebstore.googleapis.com/upload/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:upload" \
+            > chrome-upload.json
+          STATE=$(jq -er '.uploadState' chrome-upload.json)
+          if [ "$STATE" = "IN_PROGRESS" ]; then
+            for ATTEMPT in $(seq 1 12); do
+              sleep 10
+              curl --fail-with-body --silent --show-error \
+                -H "Authorization: Bearer $TOKEN" \
+                "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
+                > chrome-upload-status.json
+              STATE=$(jq -er '.lastAsyncUploadState' chrome-upload-status.json)
+              if [ "$STATE" != "IN_PROGRESS" ]; then
+                break
+              fi
+            done
+          fi
+          test "$STATE" = "SUCCEEDED"
+          UPLOADED_VERSION=$(jq -r '.crxVersion // empty' chrome-upload.json)
+          if [ -n "$UPLOADED_VERSION" ]; then
+            test "$UPLOADED_VERSION" = "$VERSION"
+          fi
+      - name: Submit Chrome package for staged review
+        env:
+          EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+          PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          TOKEN: ${{ steps.chrome-auth.outputs.token }}
+        run: |
+          curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -X POST \
+            --data '{"publishType":"STAGED_PUBLISH","blockOnWarnings":true}' \
+            "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:publish" \
+            | jq .
+
+  firefox:
+    if: inputs.mode == 'submit' && (inputs.target == 'both' || inputs.target == 'firefox')
+    needs: build
+    runs-on: ubuntu-latest
+    environment: browser-stores
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-build-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Reject duplicate Firefox versions
+        env:
+          ADDON_ID: attention-budget-for-youtube@lucharo.dev
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          HTTP_STATUS=$(curl --silent --show-error \
+            --output amo-versions.json \
+            --write-out '%{http_code}' \
+            "https://addons.mozilla.org/api/v5/addons/addon/$ADDON_ID/versions/?page_size=50")
+          if [ "$HTTP_STATUS" = "200" ]; then
+            jq -e --arg version "$VERSION" '[.results[]?.version] | index($version) | not' amo-versions.json
+          else
+            test "$HTTP_STATUS" = "404"
+          fi
+      - name: Submit Firefox package for listed review
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          bun x web-ext sign \
+            --source-dir dist/firefox \
+            --artifacts-dir dist/firefox-signed \
+            --channel listed \
+            --amo-metadata store/firefox-metadata.json \
+            --approval-timeout 0 \
+            --no-input

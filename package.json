@@ -4,7 +4,13 @@
     "private": true,
     "scripts": {
         "build": "bun scripts/build.mjs",
-        "check": "bun test && bun run build",
+        "check": "bun run release:check",
+        "lint:firefox": "NO_UPDATE_NOTIFIER=1 web-ext lint --source-dir dist/firefox --warnings-as-errors",
+        "release:check": "bun test && bun run build && bun run lint:firefox && bun scripts/release-check.mjs",
         "test": "bun test"
+    },
+    "devDependencies": {
+        "web-ext": "10.5.0",
+        "yaml": "2.9.0"
     }
 }

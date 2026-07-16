@@ -30,5 +30,5 @@ extension does not request it.
 
 - Upload `dist/attention-budget-for-youtube-0.2.0-firefox.zip`.
 - Submit source from the matching Git commit if Mozilla requests source review.
-- Link to `PRIVACY.md` in the listing.
+- Use `https://github.com/lucharo/youtube-attention-budget/blob/main/PRIVACY.md` for the privacy-policy field.
 - Validate temporary installation from `dist/firefox/manifest.json`.

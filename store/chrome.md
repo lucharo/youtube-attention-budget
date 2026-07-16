@@ -32,6 +32,6 @@ require the broad `tabs` permission for that operation, so the extension does no
 ## Release Checklist
 
 - Upload `dist/attention-budget-for-youtube-0.2.0-chrome.zip`.
-- Link to `PRIVACY.md` from the store privacy field.
-- Capture screenshots of the home surface, admission gate, popup budget, and strict-mode settings.
+- Use `https://github.com/lucharo/youtube-attention-budget/blob/main/PRIVACY.md` for the privacy-policy field.
+- Upload the screenshots and promotional tile listed in `store/launch.md`.
 - Confirm private-window wording does not imply automatic incognito access.
