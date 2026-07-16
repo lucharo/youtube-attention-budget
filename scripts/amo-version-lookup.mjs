@@ -2,13 +2,20 @@ const defaultBaseUrl = "https://addons.mozilla.org/api/v5/";
 
 export class RetryableAmoLookupError extends Error {}
 
+export function amoLookupExitCode({ expectation, found, retryable = false }) {
+    if (retryable) {
+        return 4;
+    }
+    return (expectation === "present") === found ? 0 : 3;
+}
+
 export async function findAmoVersion({
     addonId,
     token,
     version,
     fetchImpl = fetch,
     baseUrl = defaultBaseUrl,
-    maxPages = 100,
+    maxPages = 20,
 }) {
     const addonPath = `addons/addon/${encodeURIComponent(addonId)}/`;
     const addonUrl = new URL(addonPath, baseUrl);

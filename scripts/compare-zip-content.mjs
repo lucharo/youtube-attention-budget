@@ -16,6 +16,9 @@ const actual = await zipContents(actualPath);
 const expectedNames = [...expected.keys()];
 const actualNames = [...actual.keys()];
 
+if (expectedNames.length === 0) {
+    throw new Error(`${expectedPath} contains no files.`);
+}
 if (JSON.stringify(expectedNames) !== JSON.stringify(actualNames)) {
     const missing = expectedNames.filter((name) => !actual.has(name));
     const unexpected = actualNames.filter((name) => !expected.has(name));

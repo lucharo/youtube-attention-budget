@@ -54,6 +54,9 @@ for (const workflowPath of workflowPaths) {
         `${workflowPath} is not valid YAML: ${document.errors.join("; ")}`,
     );
     assertWorkflowShape(document.toJS(), workflowPath);
+    for (const match of source.matchAll(/\b(scripts\/[A-Za-z0-9._/-]+\.mjs)\b/g)) {
+        await readText(match[1]);
+    }
 }
 
 for (const [assetPath, expectedDimensions] of requiredAssets) {

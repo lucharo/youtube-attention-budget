@@ -1,10 +1,11 @@
 import {
+    amoLookupExitCode,
     findAmoVersion,
     RetryableAmoLookupError,
 } from "./amo-version-lookup.mjs";
 
-// Exit 3 means the expectation is not met yet or AMO returned a retryable response.
-// Other non-zero exits are configuration, authentication, or response-shape failures.
+// Exit 3 means the expectation is not met; exit 4 means AMO returned a retryable
+// response. Other non-zero exits are configuration, authentication, or shape failures.
 
 const expectation = process.argv[2];
 const addonId = process.env.ADDON_ID;
@@ -24,16 +25,17 @@ try {
 } catch (error) {
     if (error instanceof RetryableAmoLookupError) {
         console.error(error.message);
-        process.exit(3);
+        process.exit(amoLookupExitCode({ expectation, retryable: true }));
     }
     throw error;
 }
 
-if ((expectation === "present") !== found) {
+const exitCode = amoLookupExitCode({ expectation, found });
+if (exitCode !== 0) {
     console.error(
         `Expected Firefox version ${version} to be ${expectation}, but it was ${found ? "present" : "absent"}.`,
     );
-    process.exitCode = 3;
+    process.exitCode = exitCode;
 } else {
     console.log(`Firefox version ${version} is ${expectation}.`);
 }

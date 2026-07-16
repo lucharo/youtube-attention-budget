@@ -102,4 +102,16 @@ describe("release workflow validation", () => {
             ),
         ).toThrow("unknown job missing");
     });
+
+    test("rejects an unknown job dependency in array form", () => {
+        expect(() =>
+            assertWorkflowShape(
+                {
+                    on: { push: {} },
+                    jobs: { check: { ...validJob, needs: ["missing"] } },
+                },
+                "ci.yml",
+            ),
+        ).toThrow("unknown job missing");
+    });
 });

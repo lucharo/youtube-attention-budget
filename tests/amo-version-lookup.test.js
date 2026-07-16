@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+    amoLookupExitCode,
     findAmoVersion,
     RetryableAmoLookupError,
 } from "../scripts/amo-version-lookup.mjs";
@@ -12,6 +13,13 @@ const options = {
 };
 
 describe("AMO version lookup", () => {
+    test("assigns distinct success, mismatch, and retryable exit codes", () => {
+        expect(amoLookupExitCode({ expectation: "present", found: true })).toBe(0);
+        expect(amoLookupExitCode({ expectation: "present", found: false })).toBe(3);
+        expect(amoLookupExitCode({ expectation: "absent", found: true })).toBe(3);
+        expect(amoLookupExitCode({ expectation: "absent", retryable: true })).toBe(4);
+    });
+
     test("finds an exact version", async () => {
         const fetchImpl = queueFetch(json({ results: [{ version: "0.2.0" }], next: null }));
         expect(await findAmoVersion({ ...options, fetchImpl })).toBe(true);

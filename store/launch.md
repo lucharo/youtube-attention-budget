@@ -140,8 +140,9 @@ gh workflow run store-publish.yml --ref main \
   -f mode=build-only
 ```
 
-After the build-only run passes and Luis explicitly approves store submission, dispatch
-the guarded jobs. `confirm_version` must exactly match the package version.
+After the build-only run passes, dispatch the guarded jobs. The `browser-stores`
+environment approval is the human submission gate; `confirm_version` must also match
+the package version so a stale dispatch form fails before credentials are used.
 
 ```bash
 gh workflow run store-publish.yml --ref main \
