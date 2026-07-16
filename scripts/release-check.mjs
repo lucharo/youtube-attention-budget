@@ -57,7 +57,14 @@ for (const workflowPath of workflowPaths) {
     for (const match of source.matchAll(/\b(scripts\/[A-Za-z0-9._/-]+\.mjs)\b/g)) {
         await readText(match[1]);
     }
+    for (const match of source.matchAll(/\bbun run ([A-Za-z0-9:_-]+)\b/g)) {
+        assert(
+            packageJson.scripts?.[match[1]],
+            `${workflowPath} references missing package script ${match[1]}.`,
+        );
+    }
 }
+assert(packageJson.devDependencies?.["web-ext"], "web-ext must be a pinned dev dependency.");
 
 for (const [assetPath, expectedDimensions] of requiredAssets) {
     const dimensions = pngDimensions(await readFile(path.join(root, assetPath)));
@@ -81,7 +88,9 @@ for (const { label, manifest, target } of targets) {
         `${zipName} must contain extension files at the archive root.`,
     );
 
-    const packagedManifest = JSON.parse(await zip.file("manifest.json").async("string"));
+    const manifestEntry = zip.file("manifest.json");
+    assert(manifestEntry, `Could not read manifest.json from ${zipName}.`);
+    const packagedManifest = JSON.parse(await manifestEntry.async("string"));
     assert(
         packagedManifest.version === manifest.version,
         `${zipName} contains version ${packagedManifest.version}; expected ${manifest.version}.`,

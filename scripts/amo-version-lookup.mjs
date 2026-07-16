@@ -37,16 +37,25 @@ export async function findAmoVersion({
 
         const response = await request(fetchImpl, url, token);
         if (response.status === 404) {
-            const addonResponse = await request(fetchImpl, addonUrl, token);
-            if (addonResponse.ok) {
-                return false;
+            if (visited.size !== 1) {
+                throw new RetryableAmoLookupError(
+                    "AMO pagination expired after the first version page.",
+                );
             }
-            if (addonResponse.status !== 404) {
+            const addonResponse = await request(fetchImpl, addonUrl, token);
+            if (!addonResponse.ok && addonResponse.status !== 404) {
                 assertResponse(addonResponse);
             }
-            throw new Error(
-                `AMO returned HTTP 404 and the add-on identity could not be confirmed (HTTP ${addonResponse.status}).`,
-            );
+            if (!addonResponse.ok) {
+                throw new Error(
+                    `AMO returned HTTP 404 and the add-on identity could not be confirmed (HTTP ${addonResponse.status}).`,
+                );
+            }
+            const addon = await addonResponse.json();
+            if (addon.guid !== addonId) {
+                throw new Error("AMO returned HTTP 404 and the add-on GUID did not match.");
+            }
+            return false;
         }
         assertResponse(response);
 

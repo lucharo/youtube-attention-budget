@@ -26,8 +26,29 @@ describe("AMO version lookup", () => {
     });
 
     test("treats a missing version list as empty only when the add-on exists", async () => {
-        const fetchImpl = queueFetch(new Response(null, { status: 404 }), json({ id: 1 }));
+        const fetchImpl = queueFetch(
+            new Response(null, { status: 404 }),
+            json({ guid: options.addonId }),
+        );
         expect(await findAmoVersion({ ...options, fetchImpl })).toBe(false);
+    });
+
+    test("treats a later-page 404 as retryable instead of absent", async () => {
+        const fetchImpl = queueFetch(
+            json({ results: [], next: "?page=2" }),
+            new Response(null, { status: 404 }),
+        );
+        await expect(findAmoVersion({ ...options, fetchImpl })).rejects.toBeInstanceOf(
+            RetryableAmoLookupError,
+        );
+    });
+
+    test("fails closed when the fallback add-on GUID does not match", async () => {
+        const fetchImpl = queueFetch(
+            new Response(null, { status: 404 }),
+            json({ guid: "different@example.com" }),
+        );
+        await expect(findAmoVersion({ ...options, fetchImpl })).rejects.toThrow("did not match");
     });
 
     test("fails closed when neither the version list nor add-on identity is visible", async () => {

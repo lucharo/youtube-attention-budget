@@ -2,7 +2,8 @@ const issuer = process.env.AMO_JWT_ISSUER;
 const secret = process.env.AMO_JWT_SECRET;
 
 if (!issuer || !secret) {
-    throw new Error("AMO_JWT_ISSUER and AMO_JWT_SECRET are required.");
+    console.error("AMO_JWT_ISSUER and AMO_JWT_SECRET are required.");
+    process.exit(1);
 }
 
 const now = Math.floor(Date.now() / 1000);

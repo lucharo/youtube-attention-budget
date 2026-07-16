@@ -33,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: store-submission-${{ inputs.tag }}
+  group: store-submission
   cancel-in-progress: false
 
 jobs:
@@ -166,6 +166,7 @@ jobs:
             exit 1
           fi
           UPLOADED_VERSION=$(jq -er '.crxVersion' "$UPLOAD_RESULT")
+          # This equality binds fetchStatus to the upload started by this run.
           test "$UPLOADED_VERSION" = "$VERSION"
       - name: Submit Chrome package for staged review
         env:
@@ -240,9 +241,6 @@ jobs:
           bun scripts/compare-zip-content.mjs \
             "dist/attention-budget-for-youtube-$VERSION-firefox.zip" \
             "$WEB_EXT_ZIP"
-          mkdir -p dist/firefox-validated
-          unzip -q "dist/attention-budget-for-youtube-$VERSION-firefox.zip" \
-            -d dist/firefox-validated
       - name: Reject duplicate Firefox versions
         env:
           ADDON_ID: attention-budget-for-youtube@lucharo.dev
@@ -272,7 +270,7 @@ jobs:
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           ./node_modules/.bin/web-ext sign \
-            --source-dir dist/firefox-validated \
+            --source-dir dist/firefox \
             --artifacts-dir dist/firefox-signed \
             --channel listed \
             --amo-metadata store/firefox-metadata.json \

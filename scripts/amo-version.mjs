@@ -13,10 +13,12 @@ const token = process.env.AMO_TOKEN;
 const version = process.env.VERSION;
 
 if (!["absent", "present"].includes(expectation)) {
-    throw new Error("Usage: bun scripts/amo-version.mjs <absent|present>");
+    console.error("Usage: bun scripts/amo-version.mjs <absent|present>");
+    process.exit(1);
 }
 if (!addonId || !token || !version) {
-    throw new Error("ADDON_ID, AMO_TOKEN, and VERSION are required.");
+    console.error("ADDON_ID, AMO_TOKEN, and VERSION are required.");
+    process.exit(1);
 }
 
 let found;
