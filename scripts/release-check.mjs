@@ -22,6 +22,7 @@ const workflowPaths = [
     ".github/workflows/release.yml",
     ".github/workflows/store-publish.yml",
 ];
+const versionedDocPaths = ["store/chrome.md", "store/firefox.md", "store/launch.md"];
 const allowedPermissions = new Set(["storage"]);
 
 const packageJson = await readJson("package.json");
@@ -65,6 +66,14 @@ for (const workflowPath of workflowPaths) {
     }
 }
 assert(packageJson.devDependencies?.["web-ext"], "web-ext must be a pinned dev dependency.");
+
+for (const docPath of versionedDocPaths) {
+    const source = await readText(docPath);
+    assert(
+        source.includes(packageJson.version),
+        `${docPath} must reference release version ${packageJson.version}.`,
+    );
+}
 
 for (const [assetPath, expectedDimensions] of requiredAssets) {
     const dimensions = pngDimensions(await readFile(path.join(root, assetPath)));

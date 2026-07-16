@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { evaluateAmoVersionCommand } from "../scripts/amo-version-command.mjs";
 import {
     amoLookupExitCode,
     findAmoVersion,
@@ -61,13 +62,31 @@ describe("AMO version lookup", () => {
         );
     });
 
-    test("classifies rate limits and server errors as retryable", async () => {
-        for (const status of [429, 503]) {
-            const fetchImpl = queueFetch(new Response(null, { status }));
-            await expect(findAmoVersion({ ...options, fetchImpl })).rejects.toBeInstanceOf(
-                RetryableAmoLookupError,
-            );
+    test("classifies rate limits as retryable", async () => {
+        const fetchImpl = queueFetch(new Response(null, { status: 429 }));
+        await expect(findAmoVersion({ ...options, fetchImpl })).rejects.toBeInstanceOf(
+            RetryableAmoLookupError,
+        );
+    });
+
+    test("classifies server errors as retryable", async () => {
+        const fetchImpl = queueFetch(new Response(null, { status: 503 }));
+        await expect(findAmoVersion({ ...options, fetchImpl })).rejects.toBeInstanceOf(
+            RetryableAmoLookupError,
+        );
+    });
+
+    test("classifies authentication errors as fatal", async () => {
+        const fetchImpl = queueFetch(new Response(null, { status: 403 }));
+        let caught;
+        try {
+            await findAmoVersion({ ...options, fetchImpl });
+        } catch (error) {
+            caught = error;
         }
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).not.toBeInstanceOf(RetryableAmoLookupError);
+        expect(caught.message).toContain("HTTP 403");
     });
 
     test("rejects cross-origin pagination", async () => {
@@ -85,10 +104,19 @@ describe("AMO version lookup", () => {
     });
 
     test("caps pagination", async () => {
+        let calls = 0;
         const fetchImpl = queueFetch(json({ results: [], next: "?page=2" }));
-        await expect(findAmoVersion({ ...options, fetchImpl, maxPages: 1 })).rejects.toThrow(
-            "exceeded 1 pages",
-        );
+        await expect(
+            findAmoVersion({
+                ...options,
+                fetchImpl: async (...args) => {
+                    calls += 1;
+                    return fetchImpl(...args);
+                },
+                maxPages: 1,
+            }),
+        ).rejects.toThrow("exceeded 1 pages");
+        expect(calls).toBe(1);
     });
 
     test("rejects invalid successful response shapes", async () => {
@@ -96,6 +124,33 @@ describe("AMO version lookup", () => {
         await expect(findAmoVersion({ ...options, fetchImpl })).rejects.toThrow(
             "invalid response",
         );
+    });
+});
+
+describe("AMO version command", () => {
+    test("returns 3 when the expected version is not visible", async () => {
+        const result = await evaluateAmoVersionCommand({
+            ...options,
+            expectation: "present",
+            lookup: async () => false,
+        });
+        expect(result.exitCode).toBe(3);
+    });
+
+    test("returns 4 for a retryable AMO response", async () => {
+        const result = await evaluateAmoVersionCommand({
+            ...options,
+            expectation: "present",
+            lookup: async () => {
+                throw new RetryableAmoLookupError("retry");
+            },
+        });
+        expect(result.exitCode).toBe(4);
+    });
+
+    test("returns 1 when required configuration is missing", async () => {
+        const result = await evaluateAmoVersionCommand({ expectation: "present" });
+        expect(result.exitCode).toBe(1);
     });
 });
 

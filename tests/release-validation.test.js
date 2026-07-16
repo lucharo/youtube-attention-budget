@@ -91,6 +91,23 @@ describe("release workflow validation", () => {
         ).toThrow("no steps");
     });
 
+    test("rejects a multiline run step without explicit shell guards", () => {
+        expect(() =>
+            assertWorkflowShape(
+                {
+                    on: { push: {} },
+                    jobs: {
+                        check: {
+                            "runs-on": "ubuntu-latest",
+                            steps: [{ run: "first\nsecond" }],
+                        },
+                    },
+                },
+                "ci.yml",
+            ),
+        ).toThrow("shell guards");
+    });
+
     test("rejects an unknown job dependency", () => {
         expect(() =>
             assertWorkflowShape(

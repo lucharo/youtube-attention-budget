@@ -34,6 +34,14 @@ export function assertWorkflowShape(workflow, workflowPath) {
                 Array.isArray(job.steps) && job.steps.length > 0,
                 `${workflowPath} job ${jobName} has no steps.`,
             );
+            for (const step of job.steps) {
+                if (typeof step.run === "string" && step.run.includes("\n")) {
+                    assert(
+                        step.run.trimStart().startsWith("set -euo pipefail\n"),
+                        `${workflowPath} job ${jobName} has a multiline run step without explicit shell guards.`,
+                    );
+                }
+            }
         }
         const dependencies = Array.isArray(job.needs)
             ? job.needs

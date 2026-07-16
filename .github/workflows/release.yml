@@ -26,6 +26,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           VERSION=$(bun -p 'require("./package.json").version')
           test "$TAG" = "v$VERSION"
       - name: Create release and attach validated packages
@@ -33,6 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           gh release create "$TAG" \
             "dist/attention-budget-for-youtube-${TAG#v}-chrome.zip" \
             "dist/attention-budget-for-youtube-${TAG#v}-firefox.zip" \
