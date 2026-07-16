@@ -4,7 +4,7 @@
     "version": "0.2.0",
     "description": "Budget content choices and watch time while keeping deliberate YouTube paths available.",
     "incognito": "spanning",
-    "permissions": ["storage", "tabs"],
+    "permissions": ["storage"],
     "host_permissions": ["https://i.ytimg.com/*"],
     "content_security_policy": {
         "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https://i.ytimg.com data:;"

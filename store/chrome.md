@@ -23,9 +23,11 @@ Attention Budget makes each new piece of YouTube content a conscious choice.
 ## Permission Justification
 
 - `storage`: saves local settings, whitelisted videos, and attention history.
-- `tabs`: closes the current YouTube tab when the user rejects a video.
 - YouTube content-script access: displays admission gates and Human curation controls.
 - `i.ytimg.com`: displays saved video thumbnails in local history.
+
+Rejecting a video closes only that sender tab with `chrome.tabs.remove()`. Chrome does not
+require the broad `tabs` permission for that operation, so the extension does not request it.
 
 ## Release Checklist
 
