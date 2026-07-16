@@ -78,10 +78,19 @@ jobs:
     runs-on: ubuntu-latest
     environment: browser-stores
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
           name: store-build-${{ needs.build.outputs.version }}
           path: dist
+      - name: Revalidate downloaded Chrome package
+        run: bun scripts/release-check.mjs
       - name: Obtain Chrome Web Store access token
         id: chrome-auth
         env:
@@ -131,6 +140,8 @@ jobs:
             -T "$ZIP" \
             "https://chromewebstore.googleapis.com/upload/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:upload" \
             > chrome-upload.json
+          UPLOADED_VERSION=$(jq -er '.crxVersion' chrome-upload.json)
+          test "$UPLOADED_VERSION" = "$VERSION"
           STATE=$(jq -er '.uploadState' chrome-upload.json)
           if [ "$STATE" = "IN_PROGRESS" ]; then
             for ATTEMPT in $(seq 1 12); do
@@ -139,13 +150,17 @@ jobs:
                 -H "Authorization: Bearer $TOKEN" \
                 "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
                 > chrome-upload-status.json
+              jq -e 'type == "object" and (has("error") | not)' chrome-upload-status.json > /dev/null
               STATE=$(jq -r '.lastAsyncUploadState // "IN_PROGRESS"' chrome-upload-status.json)
               if [ "$STATE" != "IN_PROGRESS" ]; then
                 break
               fi
             done
           fi
-          test "$STATE" = "SUCCEEDED"
+          if [ "$STATE" != "SUCCEEDED" ]; then
+            echo "Chrome upload finished in unexpected state '$STATE'." >&2
+            exit 1
+          fi
       - name: Submit Chrome package for staged review
         env:
           EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
@@ -201,6 +216,19 @@ jobs:
           path: dist
       - name: Revalidate downloaded Firefox package
         run: bun run lint:firefox && bun scripts/release-check.mjs
+      - name: Verify pinned web-ext packages the validated file set
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          NO_UPDATE_NOTIFIER=1 bun x web-ext build \
+            --source-dir dist/firefox \
+            --artifacts-dir dist/web-ext-check \
+            --overwrite-dest
+          WEB_EXT_ZIP=$(find dist/web-ext-check -maxdepth 1 -type f -name '*.zip' -print -quit)
+          test -n "$WEB_EXT_ZIP"
+          bun scripts/compare-zip-content.mjs \
+            "dist/attention-budget-for-youtube-$VERSION-firefox.zip" \
+            "$WEB_EXT_ZIP"
       - name: Reject duplicate Firefox versions
         env:
           ADDON_ID: attention-budget-for-youtube@lucharo.dev

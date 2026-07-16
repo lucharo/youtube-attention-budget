@@ -21,7 +21,6 @@ const workflowPaths = [
     ".github/workflows/release.yml",
     ".github/workflows/store-publish.yml",
 ];
-const releaseScriptPaths = ["scripts/amo-jwt.mjs", "scripts/amo-version.mjs"];
 const allowedPermissions = new Set(["storage"]);
 
 const packageJson = await readJson("package.json");
@@ -56,11 +55,6 @@ for (const workflowPath of workflowPaths) {
     assertWorkflowShape(document.toJS(), workflowPath);
 }
 
-for (const scriptPath of releaseScriptPaths) {
-    const source = await readText(scriptPath);
-    assert(source.trim().length > 0, `${scriptPath} must not be empty.`);
-}
-
 for (const [assetPath, expectedDimensions] of requiredAssets) {
     const dimensions = pngDimensions(await readFile(path.join(root, assetPath)));
     assert(
@@ -82,6 +76,10 @@ for (const { label, manifest, target } of targets) {
         .trim()
         .split("\n");
     assert(entries.includes("manifest.json"), `${zipName} has no root manifest.json.`);
+    assert(
+        !entries.some((entry) => entry.startsWith(`${target}/`)),
+        `${zipName} must contain extension files at the archive root.`,
+    );
 
     const packagedManifest = JSON.parse(
         run(

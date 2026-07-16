@@ -160,6 +160,11 @@ If one store succeeds and the other fails, rerun with `target=chrome` or
 `target=firefox` for the failed store only. Do not rerun `target=both` after a partial
 success.
 
+If the store submission step succeeds but only the following verification step fails,
+do not rerun submission. Confirm the exact version in that store dashboard and record
+the verification result manually; the duplicate guard intentionally blocks a second
+upload of the same version.
+
 ## Failed review, cancellation, and rollback
 
 ### Chrome

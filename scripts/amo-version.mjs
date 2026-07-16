@@ -14,9 +14,22 @@ let url = new URL(
     `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(addonId)}/versions/`,
 );
 url.searchParams.set("page_size", "50");
+const origin = url.origin;
+const visited = new Set();
 let found = false;
 
 while (url) {
+    if (visited.size >= 100) {
+        throw new Error("AMO version lookup exceeded 100 pages.");
+    }
+    if (url.origin !== origin) {
+        throw new Error("AMO version lookup refused a cross-origin pagination URL.");
+    }
+    if (visited.has(url.href)) {
+        throw new Error("AMO version lookup detected a pagination cycle.");
+    }
+    visited.add(url.href);
+
     const response = await fetch(url, {
         headers: {
             Accept: "application/json",
@@ -24,6 +37,10 @@ while (url) {
         },
     });
 
+    if (response.status === 429) {
+        console.error("AMO version lookup was rate limited; retrying is safe.");
+        process.exit(3);
+    }
     if (!response.ok) {
         throw new Error(`AMO version lookup failed with HTTP ${response.status}.`);
     }

@@ -35,6 +35,10 @@ describe("release manifest validation", () => {
             assertAllowedPermissions({ permissions: ["storage", "tabs"] }, "manifest"),
         ).toThrow("tabs");
     });
+
+    test("allows a manifest with no optional permissions", () => {
+        expect(() => assertAllowedPermissions({}, "manifest")).not.toThrow();
+    });
 });
 
 describe("release workflow validation", () => {
@@ -50,5 +54,38 @@ describe("release workflow validation", () => {
         expect(() => assertWorkflowShape({ jobs: { check: validJob } }, "ci.yml")).toThrow(
             "triggers",
         );
+    });
+
+    test("rejects a workflow with no jobs", () => {
+        expect(() => assertWorkflowShape({ on: { push: {} }, jobs: {} }, "ci.yml")).toThrow(
+            "at least one job",
+        );
+    });
+
+    test("rejects a job with no runner", () => {
+        expect(() =>
+            assertWorkflowShape({ on: { push: {} }, jobs: { check: { steps: [] } } }, "ci.yml"),
+        ).toThrow("no runner");
+    });
+
+    test("rejects a runnable job with no steps", () => {
+        expect(() =>
+            assertWorkflowShape(
+                { on: { push: {} }, jobs: { check: { "runs-on": "ubuntu-latest" } } },
+                "ci.yml",
+            ),
+        ).toThrow("no steps");
+    });
+
+    test("rejects an unknown job dependency", () => {
+        expect(() =>
+            assertWorkflowShape(
+                {
+                    on: { push: {} },
+                    jobs: { check: { ...validJob, needs: "missing" } },
+                },
+                "ci.yml",
+            ),
+        ).toThrow("unknown job missing");
     });
 });
