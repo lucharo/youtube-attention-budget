@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseDocument } from "yaml";
+import {
+    assertAllowedPermissions,
+    assertWorkflowShape,
+    pngDimensions,
+} from "./release-validation.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const dist = path.join(root, "dist");
@@ -38,7 +43,7 @@ for (const { label, manifest } of targets) {
         manifest.version === packageJson.version,
         `${label} manifest version ${manifest.version} does not match package version ${packageJson.version}.`,
     );
-    assertAllowedPermissions(manifest, `${label} source manifest`);
+    assertAllowedPermissions(manifest, `${label} source manifest`, allowedPermissions);
 }
 
 for (const workflowPath of workflowPaths) {
@@ -48,32 +53,7 @@ for (const workflowPath of workflowPaths) {
         document.errors.length === 0,
         `${workflowPath} is not valid YAML: ${document.errors.join("; ")}`,
     );
-    const workflow = document.toJS();
-    assert(workflow.on, `${workflowPath} must define workflow triggers.`);
-    assert(
-        workflow.jobs && Object.keys(workflow.jobs).length > 0,
-        `${workflowPath} must define at least one job.`,
-    );
-    for (const [jobName, job] of Object.entries(workflow.jobs)) {
-        assert(job["runs-on"] || job.uses, `${workflowPath} job ${jobName} has no runner.`);
-        if (job["runs-on"]) {
-            assert(
-                Array.isArray(job.steps) && job.steps.length > 0,
-                `${workflowPath} job ${jobName} has no steps.`,
-            );
-        }
-        const dependencies = Array.isArray(job.needs)
-            ? job.needs
-            : job.needs
-              ? [job.needs]
-              : [];
-        for (const dependency of dependencies) {
-            assert(
-                Object.hasOwn(workflow.jobs, dependency),
-                `${workflowPath} job ${jobName} needs unknown job ${dependency}.`,
-            );
-        }
-    }
+    assertWorkflowShape(document.toJS(), workflowPath);
 }
 
 for (const scriptPath of releaseScriptPaths) {
@@ -113,7 +93,11 @@ for (const { label, manifest, target } of targets) {
         packagedManifest.version === manifest.version,
         `${zipName} contains version ${packagedManifest.version}; expected ${manifest.version}.`,
     );
-    assertAllowedPermissions(packagedManifest, `${label} packaged manifest`);
+    assertAllowedPermissions(
+        packagedManifest,
+        `${label} packaged manifest`,
+        allowedPermissions,
+    );
 }
 
 console.log(
@@ -126,19 +110,6 @@ async function readJson(relativePath) {
 
 async function readText(relativePath) {
     return readFile(path.join(root, relativePath), "utf8");
-}
-
-function pngDimensions(buffer) {
-    const pngSignature = "89504e470d0a1a0a";
-    assert(
-        buffer.length >= 24 && buffer.subarray(0, 8).toString("hex") === pngSignature,
-        "Store asset is not a valid PNG file.",
-    );
-    assert(
-        buffer.subarray(12, 16).toString("ascii") === "IHDR",
-        "Store asset has no PNG IHDR header.",
-    );
-    return [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
 }
 
 function run(command, failureMessage) {
@@ -158,14 +129,4 @@ function assert(condition, message) {
     if (!condition) {
         throw new Error(message);
     }
-}
-
-function assertAllowedPermissions(manifest, label) {
-    const unexpected = (manifest.permissions || []).filter(
-        (permission) => !allowedPermissions.has(permission),
-    );
-    assert(
-        unexpected.length === 0,
-        `${label} requests unexpected permissions: ${unexpected.join(", ")}.`,
-    );
 }

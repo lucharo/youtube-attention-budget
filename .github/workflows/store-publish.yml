@@ -60,7 +60,10 @@ jobs:
           VERSION=$(bun -p 'require("./package.json").version')
           test "$TAG" = "v$VERSION"
           if [ "$MODE" = "submit" ]; then
-            test "$CONFIRM_VERSION" = "$VERSION"
+            if [ "$CONFIRM_VERSION" != "$VERSION" ]; then
+              echo "confirm_version '$CONFIRM_VERSION' must equal package version '$VERSION'." >&2
+              exit 1
+            fi
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -106,6 +109,7 @@ jobs:
             -H "Authorization: Bearer $TOKEN" \
             "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
             > chrome-status.json
+          jq -e 'type == "object" and (has("error") | not)' chrome-status.json > /dev/null
           jq -e --arg version "$VERSION" '
             [
               .publishedItemRevisionStatus.distributionChannels[]?.crxVersion,
@@ -191,22 +195,23 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - run: bun run release:check
-      - name: Create short-lived AMO API token
-        id: amo-auth
-        env:
-          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: |
-          TOKEN=$(bun scripts/amo-jwt.mjs)
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-build-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Revalidate downloaded Firefox package
+        run: bun run lint:firefox && bun scripts/release-check.mjs
       - name: Reject duplicate Firefox versions
         env:
           ADDON_ID: attention-budget-for-youtube@lucharo.dev
-          AMO_TOKEN: ${{ steps.amo-auth.outputs.token }}
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           VERSION: ${{ needs.build.outputs.version }}
-        run: bun scripts/amo-version.mjs absent
+        run: |
+          AMO_TOKEN=$(bun scripts/amo-jwt.mjs)
+          echo "::add-mask::$AMO_TOKEN"
+          export AMO_TOKEN
+          bun scripts/amo-version.mjs absent
       - name: Submit Firefox package for listed review
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
@@ -232,6 +237,12 @@ jobs:
           for ATTEMPT in $(seq 1 12); do
             if bun scripts/amo-version.mjs present; then
               exit 0
+            else
+              STATUS=$?
+            fi
+            if [ "$STATUS" -ne 3 ]; then
+              echo "Firefox version lookup failed; not retrying." >&2
+              exit "$STATUS"
             fi
             sleep 5
           done

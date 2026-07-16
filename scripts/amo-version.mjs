@@ -24,23 +24,23 @@ while (url) {
         },
     });
 
-    if (response.status === 404) {
-        found = false;
-        break;
-    }
     if (!response.ok) {
         throw new Error(`AMO version lookup failed with HTTP ${response.status}.`);
     }
 
     const page = await response.json();
-    found ||= page.results?.some((entry) => entry.version === version) ?? false;
+    if (!Array.isArray(page.results)) {
+        throw new Error("AMO version lookup returned an invalid response shape.");
+    }
+    found ||= page.results.some((entry) => entry.version === version);
     url = found || !page.next ? null : new URL(page.next, url);
 }
 
-if ((expectation === 'present') !== found) {
-    throw new Error(
+if ((expectation === "present") !== found) {
+    console.error(
         `Expected Firefox version ${version} to be ${expectation}, but it was ${found ? "present" : "absent"}.`,
     );
+    process.exitCode = 3;
+} else {
+    console.log(`Firefox version ${version} is ${expectation}.`);
 }
-
-console.log(`Firefox version ${version} is ${expectation}.`);
