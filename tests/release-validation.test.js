@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import {
     assertAllowedPermissions,
     assertWorkflowShape,
     pngDimensions,
 } from "../scripts/release-validation.mjs";
 
+const allowedPermissions = new Set(["storage"]);
+const iconPath = path.join(import.meta.dirname, "..", "store-assets", "icon-128.png");
+
 describe("release asset validation", () => {
     test("reads PNG dimensions from the IHDR chunk", async () => {
-        const png = await readFile("store-assets/icon-128.png");
+        const png = await readFile(iconPath);
         expect(pngDimensions(png)).toEqual([128, 128]);
     });
 
@@ -17,7 +21,7 @@ describe("release asset validation", () => {
     });
 
     test("rejects a missing IHDR chunk", async () => {
-        const png = Buffer.from(await readFile("store-assets/icon-128.png"));
+        const png = Buffer.from(await readFile(iconPath));
         png.write("NOPE", 12, "ascii");
         expect(() => pngDimensions(png)).toThrow("IHDR");
     });
@@ -26,18 +30,28 @@ describe("release asset validation", () => {
 describe("release manifest validation", () => {
     test("allows the expected storage permission", () => {
         expect(() =>
-            assertAllowedPermissions({ permissions: ["storage"] }, "manifest"),
+            assertAllowedPermissions(
+                { permissions: ["storage"] },
+                "manifest",
+                allowedPermissions,
+            ),
         ).not.toThrow();
     });
 
     test("rejects an unexpected permission", () => {
         expect(() =>
-            assertAllowedPermissions({ permissions: ["storage", "tabs"] }, "manifest"),
+            assertAllowedPermissions(
+                { permissions: ["storage", "tabs"] },
+                "manifest",
+                allowedPermissions,
+            ),
         ).toThrow("tabs");
     });
 
     test("allows a manifest with no optional permissions", () => {
-        expect(() => assertAllowedPermissions({}, "manifest")).not.toThrow();
+        expect(() =>
+            assertAllowedPermissions({}, "manifest", allowedPermissions),
+        ).not.toThrow();
     });
 });
 

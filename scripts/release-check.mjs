@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import JSZip from "jszip";
 import path from "node:path";
 import { parseDocument } from "yaml";
 import {
@@ -69,24 +70,15 @@ for (const { label, manifest, target } of targets) {
     const zipPath = path.join(dist, zipName);
     run(["unzip", "-tq", zipPath], `${zipName} failed its ZIP integrity check.`);
 
-    const entries = run(
-        ["unzip", "-Z1", zipPath],
-        `Could not inspect ${zipName}.`,
-    )
-        .trim()
-        .split("\n");
+    const zip = await JSZip.loadAsync(await readFile(zipPath));
+    const entries = Object.keys(zip.files);
     assert(entries.includes("manifest.json"), `${zipName} has no root manifest.json.`);
     assert(
         !entries.some((entry) => entry.startsWith(`${target}/`)),
         `${zipName} must contain extension files at the archive root.`,
     );
 
-    const packagedManifest = JSON.parse(
-        run(
-            ["unzip", "-p", zipPath, "manifest.json"],
-            `Could not read manifest.json from ${zipName}.`,
-        ),
-    );
+    const packagedManifest = JSON.parse(await zip.file("manifest.json").async("string"));
     assert(
         packagedManifest.version === manifest.version,
         `${zipName} contains version ${packagedManifest.version}; expected ${manifest.version}.`,

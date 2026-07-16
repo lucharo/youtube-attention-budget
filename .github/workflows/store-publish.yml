@@ -151,7 +151,7 @@ jobs:
                 "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
                 > chrome-upload-status.json
               jq -e 'type == "object" and (has("error") | not)' chrome-upload-status.json > /dev/null
-              STATE=$(jq -r '.lastAsyncUploadState // "IN_PROGRESS"' chrome-upload-status.json)
+              STATE=$(jq -er '.lastAsyncUploadState' chrome-upload-status.json)
               if [ "$STATE" != "IN_PROGRESS" ]; then
                 break
               fi
@@ -182,7 +182,7 @@ jobs:
           TOKEN: ${{ steps.chrome-auth.outputs.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          for ATTEMPT in $(seq 1 12); do
+          for ATTEMPT in $(seq 1 24); do
             curl --fail-with-body --silent --show-error \
               -H "Authorization: Bearer $TOKEN" \
               "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
@@ -192,7 +192,7 @@ jobs:
             ' chrome-submitted-status.json > /dev/null; then
               exit 0
             fi
-            sleep 5
+            sleep 10
           done
           echo "Submitted Chrome version $VERSION was not visible after publishing." >&2
           exit 1
@@ -220,7 +220,7 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          NO_UPDATE_NOTIFIER=1 bun x web-ext build \
+          NO_UPDATE_NOTIFIER=1 ./node_modules/.bin/web-ext build \
             --source-dir dist/firefox \
             --artifacts-dir dist/web-ext-check \
             --overwrite-dest
@@ -229,6 +229,9 @@ jobs:
           bun scripts/compare-zip-content.mjs \
             "dist/attention-budget-for-youtube-$VERSION-firefox.zip" \
             "$WEB_EXT_ZIP"
+          mkdir -p dist/firefox-validated
+          unzip -q "dist/attention-budget-for-youtube-$VERSION-firefox.zip" \
+            -d dist/firefox-validated
       - name: Reject duplicate Firefox versions
         env:
           ADDON_ID: attention-budget-for-youtube@lucharo.dev
@@ -245,8 +248,8 @@ jobs:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          bun x web-ext sign \
-            --source-dir dist/firefox \
+          ./node_modules/.bin/web-ext sign \
+            --source-dir dist/firefox-validated \
             --artifacts-dir dist/firefox-signed \
             --channel listed \
             --amo-metadata store/firefox-metadata.json \
@@ -259,10 +262,11 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          # Re-mint because AMO JWTs expire after five minutes and signing may be slow.
           AMO_TOKEN=$(bun scripts/amo-jwt.mjs)
           echo "::add-mask::$AMO_TOKEN"
           export AMO_TOKEN
-          for ATTEMPT in $(seq 1 12); do
+          for ATTEMPT in $(seq 1 24); do
             if bun scripts/amo-version.mjs present; then
               exit 0
             else
@@ -272,7 +276,7 @@ jobs:
               echo "Firefox version lookup failed; not retrying." >&2
               exit "$STATUS"
             fi
-            sleep 5
+            sleep 10
           done
           echo "Submitted Firefox version $VERSION was not visible after signing." >&2
           exit 1

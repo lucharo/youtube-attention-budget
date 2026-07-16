@@ -11,7 +11,7 @@ export function pngDimensions(buffer) {
     return [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
 }
 
-export function assertAllowedPermissions(manifest, label, allowed = new Set(["storage"])) {
+export function assertAllowedPermissions(manifest, label, allowed) {
     const unexpected = (manifest.permissions || []).filter(
         (permission) => !allowed.has(permission),
     );
