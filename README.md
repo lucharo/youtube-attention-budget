@@ -27,8 +27,9 @@ bun run release:check
 ```
 
 `release:check` runs the tests, builds both targets, lints Firefox with warnings as
-errors, verifies package and manifest versions, checks both ZIP archives, validates
-the GitHub Actions YAML, and requires all store assets at their exact dimensions.
+errors, verifies package and manifest versions, checks both ZIP archives, checks the
+GitHub Actions files are parseable and structurally complete, and requires all store
+assets at their exact dimensions.
 
 Build outputs:
 

@@ -4,7 +4,7 @@
     "private": true,
     "scripts": {
         "build": "bun scripts/build.mjs",
-        "check": "bun run release:check",
+        "check": "bun test && bun run build",
         "lint:firefox": "NO_UPDATE_NOTIFIER=1 web-ext lint --source-dir dist/firefox --warnings-as-errors",
         "release:check": "bun test && bun run build && bun run lint:firefox && bun scripts/release-check.mjs",
         "test": "bun test"

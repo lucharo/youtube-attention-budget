@@ -135,17 +135,13 @@ jobs:
                 -H "Authorization: Bearer $TOKEN" \
                 "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
                 > chrome-upload-status.json
-              STATE=$(jq -er '.lastAsyncUploadState' chrome-upload-status.json)
+              STATE=$(jq -r '.lastAsyncUploadState // "IN_PROGRESS"' chrome-upload-status.json)
               if [ "$STATE" != "IN_PROGRESS" ]; then
                 break
               fi
             done
           fi
           test "$STATE" = "SUCCEEDED"
-          UPLOADED_VERSION=$(jq -r '.crxVersion // empty' chrome-upload.json)
-          if [ -n "$UPLOADED_VERSION" ]; then
-            test "$UPLOADED_VERSION" = "$VERSION"
-          fi
       - name: Submit Chrome package for staged review
         env:
           EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
@@ -158,7 +154,29 @@ jobs:
             -X POST \
             --data '{"publishType":"STAGED_PUBLISH","blockOnWarnings":true}' \
             "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:publish" \
-            | jq .
+            > chrome-publish.json
+          jq . chrome-publish.json
+      - name: Verify submitted Chrome version
+        env:
+          EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+          PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          TOKEN: ${{ steps.chrome-auth.outputs.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          for ATTEMPT in $(seq 1 12); do
+            curl --fail-with-body --silent --show-error \
+              -H "Authorization: Bearer $TOKEN" \
+              "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus" \
+              > chrome-submitted-status.json
+            if jq -e --arg version "$VERSION" '
+              [.submittedItemRevisionStatus.distributionChannels[]?.crxVersion] | index($version) != null
+            ' chrome-submitted-status.json > /dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Submitted Chrome version $VERSION was not visible after publishing." >&2
+          exit 1
 
   firefox:
     if: inputs.mode == 'submit' && (inputs.target == 'both' || inputs.target == 'firefox')
@@ -173,24 +191,22 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        with:
-          name: store-build-${{ needs.build.outputs.version }}
-          path: dist
+      - run: bun run release:check
+      - name: Create short-lived AMO API token
+        id: amo-auth
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          TOKEN=$(bun scripts/amo-jwt.mjs)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
       - name: Reject duplicate Firefox versions
         env:
           ADDON_ID: attention-budget-for-youtube@lucharo.dev
+          AMO_TOKEN: ${{ steps.amo-auth.outputs.token }}
           VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          HTTP_STATUS=$(curl --silent --show-error \
-            --output amo-versions.json \
-            --write-out '%{http_code}' \
-            "https://addons.mozilla.org/api/v5/addons/addon/$ADDON_ID/versions/?page_size=50")
-          if [ "$HTTP_STATUS" = "200" ]; then
-            jq -e --arg version "$VERSION" '[.results[]?.version] | index($version) | not' amo-versions.json
-          else
-            test "$HTTP_STATUS" = "404"
-          fi
+        run: bun scripts/amo-version.mjs absent
       - name: Submit Firefox package for listed review
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
@@ -203,3 +219,21 @@ jobs:
             --amo-metadata store/firefox-metadata.json \
             --approval-timeout 0 \
             --no-input
+      - name: Verify submitted Firefox version
+        env:
+          ADDON_ID: attention-budget-for-youtube@lucharo.dev
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          AMO_TOKEN=$(bun scripts/amo-jwt.mjs)
+          echo "::add-mask::$AMO_TOKEN"
+          export AMO_TOKEN
+          for ATTEMPT in $(seq 1 12); do
+            if bun scripts/amo-version.mjs present; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Submitted Firefox version $VERSION was not visible after signing." >&2
+          exit 1

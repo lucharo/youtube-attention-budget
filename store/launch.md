@@ -151,9 +151,14 @@ gh workflow run store-publish.yml --ref main \
   -f confirm_version=0.2.0
 ```
 
-Concurrency prevents two runs for the same tag. The Chrome job checks both published
-and submitted store revisions before upload; the Firefox job checks existing AMO
-versions. The store APIs also reject a version that has not increased.
+Concurrency prevents two runs for the same tag. The Chrome job checks both
+published and submitted store revisions before upload; the Firefox job uses an
+authenticated, fully paginated exact-version lookup that includes non-public
+submissions. Both jobs verify the submitted version after the store accepts it.
+
+If one store succeeds and the other fails, rerun with `target=chrome` or
+`target=firefox` for the failed store only. Do not rerun `target=both` after a partial
+success.
 
 ## Failed review, cancellation, and rollback
 

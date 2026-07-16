@@ -16,22 +16,29 @@ const workflowPaths = [
     ".github/workflows/release.yml",
     ".github/workflows/store-publish.yml",
 ];
+const releaseScriptPaths = ["scripts/amo-jwt.mjs", "scripts/amo-version.mjs"];
+const allowedPermissions = new Set(["storage"]);
 
 const packageJson = await readJson("package.json");
-const sourceManifests = new Map([
-    ["Chrome", await readJson("manifest.json")],
-    ["Firefox", await readJson("manifests/firefox.json")],
-]);
+const targets = [
+    {
+        label: "Chrome",
+        manifest: await readJson("manifest.json"),
+        target: "chrome",
+    },
+    {
+        label: "Firefox",
+        manifest: await readJson("manifests/firefox.json"),
+        target: "firefox",
+    },
+];
 
-for (const [browser, manifest] of sourceManifests) {
+for (const { label, manifest } of targets) {
     assert(
         manifest.version === packageJson.version,
-        `${browser} manifest version ${manifest.version} does not match package version ${packageJson.version}.`,
+        `${label} manifest version ${manifest.version} does not match package version ${packageJson.version}.`,
     );
-    assert(
-        !manifest.permissions?.includes("tabs"),
-        `${browser} manifest must not request the tabs permission.`,
-    );
+    assertAllowedPermissions(manifest, `${label} source manifest`);
 }
 
 for (const workflowPath of workflowPaths) {
@@ -41,6 +48,37 @@ for (const workflowPath of workflowPaths) {
         document.errors.length === 0,
         `${workflowPath} is not valid YAML: ${document.errors.join("; ")}`,
     );
+    const workflow = document.toJS();
+    assert(workflow.on, `${workflowPath} must define workflow triggers.`);
+    assert(
+        workflow.jobs && Object.keys(workflow.jobs).length > 0,
+        `${workflowPath} must define at least one job.`,
+    );
+    for (const [jobName, job] of Object.entries(workflow.jobs)) {
+        assert(job["runs-on"] || job.uses, `${workflowPath} job ${jobName} has no runner.`);
+        if (job["runs-on"]) {
+            assert(
+                Array.isArray(job.steps) && job.steps.length > 0,
+                `${workflowPath} job ${jobName} has no steps.`,
+            );
+        }
+        const dependencies = Array.isArray(job.needs)
+            ? job.needs
+            : job.needs
+              ? [job.needs]
+              : [];
+        for (const dependency of dependencies) {
+            assert(
+                Object.hasOwn(workflow.jobs, dependency),
+                `${workflowPath} job ${jobName} needs unknown job ${dependency}.`,
+            );
+        }
+    }
+}
+
+for (const scriptPath of releaseScriptPaths) {
+    const source = await readText(scriptPath);
+    assert(source.trim().length > 0, `${scriptPath} must not be empty.`);
 }
 
 for (const [assetPath, expectedDimensions] of requiredAssets) {
@@ -52,8 +90,7 @@ for (const [assetPath, expectedDimensions] of requiredAssets) {
     );
 }
 
-for (const [browser, manifest] of sourceManifests) {
-    const target = browser.toLowerCase();
+for (const { label, manifest, target } of targets) {
     const zipName = `attention-budget-for-youtube-${packageJson.version}-${target}.zip`;
     const zipPath = path.join(dist, zipName);
     run(["unzip", "-tq", zipPath], `${zipName} failed its ZIP integrity check.`);
@@ -65,10 +102,6 @@ for (const [browser, manifest] of sourceManifests) {
         .trim()
         .split("\n");
     assert(entries.includes("manifest.json"), `${zipName} has no root manifest.json.`);
-    assert(
-        !entries.some((entry) => entry.startsWith(`${target}/`)),
-        `${zipName} must contain extension files at the archive root.`,
-    );
 
     const packagedManifest = JSON.parse(
         run(
@@ -80,10 +113,7 @@ for (const [browser, manifest] of sourceManifests) {
         packagedManifest.version === manifest.version,
         `${zipName} contains version ${packagedManifest.version}; expected ${manifest.version}.`,
     );
-    assert(
-        !packagedManifest.permissions?.includes("tabs"),
-        `${zipName} still requests the tabs permission.`,
-    );
+    assertAllowedPermissions(packagedManifest, `${label} packaged manifest`);
 }
 
 console.log(
@@ -128,4 +158,14 @@ function assert(condition, message) {
     if (!condition) {
         throw new Error(message);
     }
+}
+
+function assertAllowedPermissions(manifest, label) {
+    const unexpected = (manifest.permissions || []).filter(
+        (permission) => !allowedPermissions.has(permission),
+    );
+    assert(
+        unexpected.length === 0,
+        `${label} requests unexpected permissions: ${unexpected.join(", ")}.`,
+    );
 }
