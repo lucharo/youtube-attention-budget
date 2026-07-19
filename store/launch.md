@@ -36,8 +36,9 @@ dimension and rejects a missing asset.
 ## Chrome Web Store dashboard
 
 1. Use a Chrome Web Store developer account with 2-Step Verification enabled.
-2. Create the item in the Developer Dashboard; the API updates an existing item and
-   does not create the initial dashboard record.
+2. Create the initial item either in the Developer Dashboard or with the Web Store
+   API v1 `items.insert` upload endpoint. API v2 only uploads packages to an
+   existing item.
 3. Set the default language to English and category to Productivity.
 4. Copy the name, summary, description, and permission declarations from
    `store/chrome.md` without rewriting them in the dashboard.
