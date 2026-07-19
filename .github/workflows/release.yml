@@ -1,0 +1,43 @@
+name: GitHub release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run release:check
+      - name: Verify tag matches package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION=$(bun -p 'require("./package.json").version')
+          test "$TAG" = "v$VERSION"
+      - name: Create release and attach validated packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            "dist/attention-budget-for-youtube-${TAG#v}-chrome.zip" \
+            "dist/attention-budget-for-youtube-${TAG#v}-firefox.zip" \
+            --verify-tag \
+            --generate-notes \
+            --title "Attention Budget for YouTube $TAG"

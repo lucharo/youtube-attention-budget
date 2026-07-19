@@ -78,6 +78,22 @@ async function addMediaToLedger(message) {
     }
 
     const ledger = await getLedger();
+    const requestId =
+        typeof message.requestId === "string" && message.requestId.trim()
+            ? message.requestId.trim()
+            : null;
+    const retriedEntry = requestId
+        ? ledger.find((entry) => entry.admissionRequestId === requestId)
+        : null;
+    if (retriedEntry) {
+        return {
+            added: true,
+            reused: true,
+            entryId: retriedEntry.id,
+            addedAt: retriedEntry.addedAt,
+            usage: getBudgetUsage(settings, ledger),
+        };
+    }
     const activeEntries = getBudgetWindowEntries(ledger);
     const existingEntry = activeEntries.find(
         (entry) => entry.videoId === media.videoId,
@@ -145,6 +161,7 @@ async function addMediaToLedger(message) {
         watchTimeTracked: false,
         lastWatchedAt: null,
         hashtags: Array.isArray(page.hashtags) ? page.hashtags : [],
+        ...(requestId ? { admissionRequestId: requestId } : {}),
     };
 
     const nextLedger = [...ledger, entry];

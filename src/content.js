@@ -1,6 +1,7 @@
 "use strict";
 
 const BudgetDomain = globalThis.AttentionBudgetDomain;
+const RuntimeMessaging = globalThis.AttentionBudgetRuntimeMessaging;
 const { DEFAULT_SETTINGS, STORAGE_KEYS } = BudgetDomain;
 
 const ROUTE_CHECK_MS = 400;
@@ -885,16 +886,20 @@ async function addMediaToLedger(media, authorization = {}) {
     }
 
     const pageUpdates = getEntryPageUpdates(media);
-    const response = await sendRuntimeMessage({
-        type: "add-media-to-ledger",
-        media: {
-            type: media.type,
-            videoId: media.videoId,
+    const response = await sendRuntimeMessage(
+        {
+            type: "add-media-to-ledger",
+            requestId: createRuntimeRequestId(),
+            media: {
+                type: media.type,
+                videoId: media.videoId,
+            },
+            pageUpdates,
+            allowOverBudget: authorization.allowOverBudget === true,
+            pin: authorization.pin || "",
         },
-        pageUpdates,
-        allowOverBudget: authorization.allowOverBudget === true,
-        pin: authorization.pin || "",
-    });
+        { retryOnDisconnect: true },
+    );
     if (!response?.ok) {
         return {
             added: false,
@@ -1652,17 +1657,14 @@ function storageGet(keys) {
     return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
 }
 
-function sendRuntimeMessage(message) {
-    return new Promise((resolve) => {
-        chrome.runtime.sendMessage(message, (response) => {
-            const error = chrome.runtime.lastError;
-            resolve(
-                error
-                    ? { ok: false, error: error.message }
-                    : response || { ok: false, error: "No background response." },
-            );
-        });
-    });
+function sendRuntimeMessage(message, options) {
+    return RuntimeMessaging.sendMessage(message, options);
+}
+
+function createRuntimeRequestId() {
+    return typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function normalizeSettings(value) {

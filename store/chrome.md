@@ -23,13 +23,15 @@ Attention Budget makes each new piece of YouTube content a conscious choice.
 ## Permission Justification
 
 - `storage`: saves local settings, whitelisted videos, and attention history.
-- `tabs`: closes the current YouTube tab when the user rejects a video.
 - YouTube content-script access: displays admission gates and Human curation controls.
 - `i.ytimg.com`: displays saved video thumbnails in local history.
+
+Rejecting a video closes only that sender tab with `chrome.tabs.remove()`. Chrome does not
+require the broad `tabs` permission for that operation, so the extension does not request it.
 
 ## Release Checklist
 
 - Upload `dist/attention-budget-for-youtube-0.2.0-chrome.zip`.
-- Link to `PRIVACY.md` from the store privacy field.
-- Capture screenshots of the home surface, admission gate, popup budget, and strict-mode settings.
+- Use `https://github.com/lucharo/youtube-attention-budget/blob/main/PRIVACY.md` for the privacy-policy field.
+- Upload the screenshots and promotional tile listed in `store/launch.md`.
 - Confirm private-window wording does not imply automatic incognito access.
