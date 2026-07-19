@@ -17,7 +17,11 @@
             "matches": ["https://*.youtube.com/*"],
             "exclude_matches": ["https://music.youtube.com/*"],
             "css": ["src/content.css"],
-            "js": ["src/domain.js", "src/content.js"],
+            "js": [
+                "src/domain.js",
+                "src/runtime-messaging.js",
+                "src/content.js"
+            ],
             "run_at": "document_idle"
         }
     ],
