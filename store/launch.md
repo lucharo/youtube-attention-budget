@@ -2,8 +2,10 @@
 
 The repository builds release-ready Chrome and Firefox packages, but nothing in the
 normal CI or tag workflow submits them to a browser store. Store submission is a
-manual workflow, and Chrome submissions use staged publishing so approval alone does
-not make a release public.
+manual workflow. The first Chrome release, `0.2.0`, was submitted in the Developer
+Dashboard with automatic publication after approval enabled. The reusable GitHub
+workflow uses staged publishing for later updates, so those approvals do not publish
+until Luis releases them.
 
 ## Release inputs
 
@@ -81,9 +83,11 @@ Add these GitHub Actions repository variables after the dashboard assigns them:
 - `CWS_PUBLISHER_ID`
 - `CWS_EXTENSION_ID`
 
-Chrome API submission uses `STAGED_PUBLISH` and blocks on validation warnings. After
-review approval, the version remains staged until Luis explicitly publishes it in the
-Developer Dashboard.
+Chrome API submission through the reusable workflow uses `STAGED_PUBLISH` and blocks
+on validation warnings. After review approval, a workflow-submitted version remains
+staged until Luis explicitly publishes it in the Developer Dashboard. This does not
+apply to the initial `0.2.0` dashboard submission, which has automatic publication
+after approval enabled.
 
 ## Firefox Add-ons dashboard
 
@@ -173,7 +177,9 @@ upload of the same version.
 
 - While a submission is under review, cancel it in the Developer Dashboard or call
   the v2 `cancelSubmission` endpoint. The previously published version remains live.
-- If review approves the staged submission, do not publish it until launch approval.
+- If review approves a submission made by the staged workflow, do not publish it until
+  launch approval. The initial `0.2.0` dashboard submission instead publishes
+  automatically after approval.
 - After rejection, fix the cited issue, increment all three version files, rerun the
   release process, and submit the new version. Never reuse a rejected version number.
 - If a faulty version is already public, stop its rollout in the dashboard when that
