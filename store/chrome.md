@@ -31,7 +31,7 @@ require the broad `tabs` permission for that operation, so the extension does no
 
 ## Release Checklist
 
-- Upload `dist/attention-budget-for-youtube-0.2.0-chrome.zip`.
+- Upload `dist/attention-budget-for-youtube-0.2.1-chrome.zip`.
 - Use `https://github.com/lucharo/youtube-attention-budget/blob/main/PRIVACY.md` for the privacy-policy field.
 - Upload the screenshots and promotional tile listed in `store/launch.md`.
 - Confirm private-window wording does not imply automatic incognito access.
