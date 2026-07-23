@@ -14,7 +14,6 @@ const timeRemaining = document.getElementById("timeRemaining");
 const summaryText = document.getElementById("summaryText");
 const windowList = document.getElementById("windowList");
 const historyList = document.getElementById("historyList");
-const enabledToggle = document.getElementById("enabledToggle");
 const humanCurationToggle = document.getElementById("humanCurationToggle");
 const blockShortsToggle = document.getElementById("blockShortsToggle");
 const countBudgetToggle = document.getElementById("countBudgetToggle");
@@ -47,7 +46,6 @@ async function init() {
     });
 
     [
-        enabledToggle,
         humanCurationToggle,
         blockShortsToggle,
         countBudgetToggle,
@@ -92,7 +90,6 @@ async function render({ updateSettingsForm = true } = {}) {
     summaryText.textContent = `${usage.countUsed} videos and ${BudgetDomain.formatDuration(usage.watchedSeconds)} watched in the last 24 hours. ${weekEntries.length} videos in the last 7 days.`;
 
     if (updateSettingsForm) {
-        enabledToggle.checked = settings.enabled;
         humanCurationToggle.checked = settings.humanCuration;
         blockShortsToggle.checked = settings.blockShorts;
         countBudgetToggle.checked = settings.countBudgetEnabled;
@@ -195,7 +192,6 @@ async function saveSettingsFromForm() {
 
 function getSettingsFormValues() {
     return {
-        enabled: enabledToggle.checked,
         humanCuration: humanCurationToggle.checked,
         blockShorts: blockShortsToggle.checked,
         countBudgetEnabled: countBudgetToggle.checked,

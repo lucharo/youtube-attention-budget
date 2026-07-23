@@ -32,6 +32,10 @@ describe("normalizeSettings", () => {
             limitLock: null,
         });
     });
+
+    test("uses the browser extension control instead of a stored enabled flag", () => {
+        expect(domain.normalizeSettings({ enabled: false }).enabled).toBe(true);
+    });
 });
 
 describe("completion retry policy", () => {
@@ -370,7 +374,6 @@ describe("clearActiveBudgetWindow", () => {
 
 describe("strict-mode weakening", () => {
     const weakeningChanges = [
-        [{ enabled: true }, { enabled: false }],
         [{ humanCuration: true }, { humanCuration: false }],
         [{ blockShorts: true }, { blockShorts: false }],
         [

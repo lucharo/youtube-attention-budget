@@ -34,10 +34,9 @@ globalThis.AttentionBudgetDomain = (() => {
                 : DEFAULT_SETTINGS.humanCuration;
 
         return {
-            enabled:
-                typeof source.enabled === "boolean"
-                    ? source.enabled
-                    : DEFAULT_SETTINGS.enabled,
+            // Browser extension controls are the single on/off switch.
+            // Ignore the legacy in-extension toggle during normalization.
+            enabled: DEFAULT_SETTINGS.enabled,
             countBudgetEnabled:
                 typeof source.countBudgetEnabled === "boolean"
                     ? source.countBudgetEnabled
@@ -413,7 +412,6 @@ globalThis.AttentionBudgetDomain = (() => {
         const next = normalizeSettings(nextValue);
 
         return (
-            (current.enabled && !next.enabled) ||
             (current.humanCuration && !next.humanCuration) ||
             (current.blockShorts && !next.blockShorts) ||
             (current.countBudgetEnabled && !next.countBudgetEnabled) ||
