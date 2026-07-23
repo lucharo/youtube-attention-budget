@@ -13,7 +13,7 @@ watched time, or both.
 ## What it does
 
 - pauses each new video until you choose to admit it;
-- tracks video count and actual watched time locally;
+- tracks video count and approximate watched time locally;
 - pauses when either enabled budget is exhausted;
 - offers an optional accountability PIN through Strict mode;
 - exempts videos you return to often, such as music;
@@ -23,8 +23,9 @@ Built for Chrome, Brave, Firefox, and Zen from one source tree.
 
 ## Privacy
 
-Your settings and attention history stay in local extension storage. Nothing is
-collected, sold, or sent to a remote account. See [PRIVACY.md](./PRIVACY.md).
+Your settings and attention history stay in local extension storage. No analytics
+are collected, and nothing is sold or sent to a remote account. See
+[PRIVACY.md](./PRIVACY.md).
 
 ## Development
 
