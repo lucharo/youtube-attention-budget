@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
     assertAllowedPermissions,
+    assertLeanExtensionPackage,
     assertWorkflowShape,
     pngDimensions,
 } from "../scripts/release-validation.mjs";
@@ -52,6 +53,38 @@ describe("release manifest validation", () => {
         expect(() =>
             assertAllowedPermissions({}, "manifest", allowedPermissions),
         ).not.toThrow();
+    });
+});
+
+describe("release package validation", () => {
+    const runtimeEntries = [
+        "manifest.json",
+        "src/",
+        "src/content.js",
+        "assets/",
+        "assets/icons/icon-16.png",
+    ];
+
+    test("allows a lean runtime-only package", () => {
+        expect(() =>
+            assertLeanExtensionPackage(runtimeEntries, 200_000, "extension.zip"),
+        ).not.toThrow();
+    });
+
+    test("rejects tooling such as node_modules", () => {
+        expect(() =>
+            assertLeanExtensionPackage(
+                [...runtimeEntries, "node_modules/tool/index.js"],
+                200_000,
+                "extension.zip",
+            ),
+        ).toThrow("node_modules");
+    });
+
+    test("rejects an oversized runtime package", () => {
+        expect(() =>
+            assertLeanExtensionPackage(runtimeEntries, 1_000_001, "extension.zip", 1_000_000),
+        ).toThrow("1000001 bytes");
     });
 });
 

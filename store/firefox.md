@@ -28,7 +28,7 @@ extension does not request it.
 
 ## Release Checklist
 
-- Upload `dist/attention-budget-for-youtube-0.2.1-firefox.zip`.
+- Upload `dist/attention-budget-for-youtube-0.2.2-firefox.zip`.
 - Submit source from the matching Git commit if Mozilla requests source review.
 - Use `https://github.com/lucharo/youtube-attention-budget/blob/main/PRIVACY.md` for the privacy-policy field.
 - Validate temporary installation from `dist/firefox/manifest.json`.

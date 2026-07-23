@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import {
     assertAllowedPermissions,
+    assertLeanExtensionPackage,
     assertWorkflowShape,
     pngDimensions,
 } from "./release-validation.mjs";
@@ -91,6 +92,14 @@ for (const { label, manifest, target } of targets) {
 
     const zip = await JSZip.loadAsync(await readFile(zipPath));
     const entries = Object.keys(zip.files);
+    const uncompressedBytes = (
+        await Promise.all(
+            Object.values(zip.files)
+                .filter((entry) => !entry.dir)
+                .map(async (entry) => (await entry.async("uint8array")).byteLength),
+        )
+    ).reduce((total, size) => total + size, 0);
+    assertLeanExtensionPackage(entries, uncompressedBytes, zipName);
     assert(entries.includes("manifest.json"), `${zipName} has no root manifest.json.`);
     assert(
         !entries.some((entry) => entry.startsWith(`${target}/`)),

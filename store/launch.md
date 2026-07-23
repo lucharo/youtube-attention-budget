@@ -9,13 +9,13 @@ until Luis releases them.
 
 ## Release inputs
 
-- Product version: `0.2.1`
-- Git tag: `v0.2.1`
+- Product version: `0.2.2`
+- Git tag: `v0.2.2`
 - Firefox add-on ID: `attention-budget-for-youtube@lucharo.dev`
 - Privacy policy: `https://github.com/lucharo/youtube-attention-budget/blob/main/PRIVACY.md`
 - Support: `https://github.com/lucharo/youtube-attention-budget/issues`
-- Chrome package: `dist/attention-budget-for-youtube-0.2.1-chrome.zip`
-- Firefox package: `dist/attention-budget-for-youtube-0.2.1-firefox.zip`
+- Chrome package: `dist/attention-budget-for-youtube-0.2.2-chrome.zip`
+- Firefox package: `dist/attention-budget-for-youtube-0.2.2-firefox.zip`
 
 When the version changes, update `package.json`, `manifest.json`, and
 `manifests/firefox.json` together. `bun run release:check` rejects disagreement and
@@ -132,15 +132,15 @@ tag. Pushing the tag runs `.github/workflows/release.yml`, repeats the release c
 creates the GitHub release, and attaches both validated ZIPs.
 
 ```bash
-git tag -a v0.2.1 -m "Attention Budget for YouTube v0.2.1"
-git push origin v0.2.1
+git tag -a v0.2.2 -m "Attention Budget for YouTube v0.2.2"
+git push origin v0.2.2
 ```
 
 Exercise the store workflow without credentials or submission first:
 
 ```bash
 gh workflow run store-publish.yml --ref main \
-  -f tag=v0.2.1 \
+  -f tag=v0.2.2 \
   -f target=both \
   -f mode=build-only
 ```
@@ -151,10 +151,10 @@ the package version so a stale dispatch form fails before credentials are used.
 
 ```bash
 gh workflow run store-publish.yml --ref main \
-  -f tag=v0.2.1 \
+  -f tag=v0.2.2 \
   -f target=both \
   -f mode=submit \
-  -f confirm_version=0.2.1
+  -f confirm_version=0.2.2
 ```
 
 Concurrency prevents two runs for the same tag. The Chrome job checks both

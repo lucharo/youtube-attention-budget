@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "Attention Budget for YouTube",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "description": "Budget content choices and watch time while keeping deliberate YouTube paths available.",
     "incognito": "spanning",
     "permissions": ["storage"],

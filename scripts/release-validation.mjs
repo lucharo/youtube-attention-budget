@@ -21,6 +21,28 @@ export function assertAllowedPermissions(manifest, label, allowed) {
     );
 }
 
+export function assertLeanExtensionPackage(
+    entries,
+    uncompressedBytes,
+    label,
+    maxUncompressedBytes = 1024 * 1024,
+) {
+    const unexpected = entries.filter(
+        (entry) =>
+            entry !== "manifest.json" &&
+            !entry.startsWith("src/") &&
+            !entry.startsWith("assets/"),
+    );
+    assert(
+        unexpected.length === 0,
+        `${label} contains non-runtime files: ${unexpected.join(", ")}.`,
+    );
+    assert(
+        uncompressedBytes <= maxUncompressedBytes,
+        `${label} is ${uncompressedBytes} bytes uncompressed; limit is ${maxUncompressedBytes}.`,
+    );
+}
+
 export function assertWorkflowShape(workflow, workflowPath) {
     assert(workflow.on, `${workflowPath} must define workflow triggers.`);
     assert(
